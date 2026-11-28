@@ -261,6 +261,7 @@ fn header_bytes(vault_id: Uuid) -> Vec<u8> {
         vk_wrap_ct: vec![0xAB; 48],
         created_at: OffsetDateTime::from_unix_timestamp(1_700_000_000).expect("ts"),
         storage_layout: "sqlite-plain-app-aead-v0".to_string(),
+        recovery: None,
     }
     .to_bytes()
 }

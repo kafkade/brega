@@ -109,39 +109,29 @@ All key types implement `Zeroize` and `ZeroizeOnDrop` for memory safety.
 
 ## Encryption at Rest
 
-Current builds protect data at rest with **application-layer AEAD** only, not
-full-database (SQLCipher) encryption (see
-[ADR-014](docs/adr/ADR-014-at-rest-encryption-app-layer-aead.md), now superseded
-by [ADR-021](docs/adr/ADR-021-iphone-mac-first-product-direction.md)). The on-disk
-format is marked `storage_layout = "sqlite-plain-app-aead-v0"`.
+Vaults use format v3 ([ADR-022](docs/adr/ADR-022-vault-format-v3.md)): a package
+directory holding a non-secret `header` and a **SQLCipher** database
+(`vault.db`) keyed from the Vault Key (VK). Every database page is encrypted,
+including tasks, habits, time blocks, checklists, and the undo log, so a stolen
+vault exposes no domain data. Event payloads are additionally AEAD-encrypted
+per item for sync.
 
-The local vault is a **plain SQLite** file. Confidential data is encrypted with
-AES-256-GCM under a key derived from the Vault Key (VK) **before** it is written:
+VK is never stored in the clear in the vault:
 
-- **Event payloads** (task, habit, time-block, and focus contents, notes, etc.)
-  are sealed with per-item keys and domain-separated AAD.
-- **Per-device signing keys** are AEAD-wrapped under a VK-derived key.
-- **VK itself is never stored in the clear** — it is wrapped under the MEK, which
-  is derived from the two-secret Unlock Root Key (password **and** 128-bit Secret
-  Key, Argon2id-hardened; see
-  [ADR-011](docs/adr/ADR-011-account-based-self-host-two-secret-auth.md)).
+- **App:** VK is kept in the iCloud Keychain (a synced item to set up your
+  other device, plus a device-only copy that requires Face ID / Touch ID). The
+  header holds VK wrapped under a key derived from your **recovery code**
+  (128 bits, shown once).
+- **CLI (dormant):** VK is wrapped under the MEK derived from your password
+  **and** Secret Key ([ADR-011](docs/adr/ADR-011-account-based-self-host-two-secret-auth.md)).
 
-**What at-rest AEAD protects today:** the event-log payloads (the copies of your
-data that sync) and the device signing keys. VK cannot be recovered from a stolen
-file without the password **and** the Secret Key.
+What remains visible without a key: the header (vault and account ids, format
+version, creation time, KDF parameters, and the wrapped keys) and the size of
+the database. On iOS, the vault also uses Data Protection (available after the
+first unlock following boot).
 
-**What it does *not* protect — current builds:** the materialized domain tables
-that the app reads from are **plaintext**. A stolen vault file exposes task
-titles and notes, habit text, checklist items, time-block titles, and the undo
-log, in addition to structure and metadata (schema, timestamps, entity kinds and
-UUIDs, device IDs, ciphertext sizes). Until this is fixed, rely on OS full-disk
-encryption (FileVault, LUKS, or BitLocker) and do not store sensitive data in
-current builds.
-
-**Planned fix:** the first release encrypts the whole database with **SQLCipher**
-keyed by VK, plus OS file protection
-([ADR-021](docs/adr/ADR-021-iphone-mac-first-product-direction.md) D-14,
-[release-v1.md](docs/release-v1.md) N-02).
+Vaults from builds before format v3 kept domain tables in plaintext. v3 builds
+refuse them; export with the old build, re-initialize, and import.
 
 Note that brega's protection against a **hostile sync host** does not depend on
 at-rest storage encryption: sync events carry their own AEAD envelope, so the

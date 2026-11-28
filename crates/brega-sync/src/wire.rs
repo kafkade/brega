@@ -3,7 +3,7 @@
 //! ## Batch envelope
 //!
 //! ```text
-//! magic:   "tock-sync-v1"  (12 bytes)
+//! magic:   "brega-sync-1"  (12 bytes)
 //! version: u8              (currently 1)
 //! count:   u32 LE          (number of events, max 256)
 //! events:  [frame × count]
@@ -29,7 +29,7 @@
 //! For transport to a server that must never see metadata, wrap a
 //! plaintext batch with [`seal_batch`] / [`open_batch`]. The outer
 //! AEAD uses a key derived from the Vault Key via HKDF with
-//! `info = "tock/v1/sync-batch"`, and binds protocol version and
+//! `info = "brega/v1/sync-batch"`, and binds protocol version and
 //! vault id in the AAD.
 //!
 //! ## Limits
@@ -47,7 +47,7 @@ use uuid::Uuid;
 use crate::Error;
 
 /// Magic bytes at the start of every batch.
-pub const BATCH_MAGIC: &[u8; 12] = b"tock-sync-v1";
+pub const BATCH_MAGIC: &[u8; 12] = b"brega-sync-1";
 
 /// Current wire-format version.
 pub const WIRE_VERSION: u8 = 1;
@@ -89,11 +89,51 @@ pub fn encode_batch(events: &[SignedEvent]) -> Result<Vec<u8>, Error> {
     Ok(buf)
 }
 
-/// Decode a binary batch into its constituent [`SignedEvent`]s.
+/// An event whose entity kind this build doesn't know (added by a newer
+/// build). Kept verbatim so it can be applied after an upgrade (#251).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RetainedEvent {
+    /// Event id.
+    pub event_id: Uuid,
+    /// The unknown entity kind, as sent.
+    pub entity_kind: String,
+    /// The event as a single-event batch, decodable with [`decode_batch`]
+    /// by a build that knows the kind. Signature and payload untouched.
+    pub frame: Vec<u8>,
+}
+
+/// A decoded batch: events this build understands, and events of unknown
+/// entity kinds to retain.
+#[derive(Debug, Default)]
+pub struct DecodedBatch {
+    /// Events of known kinds.
+    pub events: Vec<SignedEvent>,
+    /// Events of unknown kinds, in batch order.
+    pub retained: Vec<RetainedEvent>,
+}
+
+/// Decode a binary batch, rejecting any event of an unknown entity kind.
 ///
 /// # Errors
-/// Returns [`Error::WireFormat`] on any structural or length violation.
+/// Returns [`Error::WireFormat`] on any structural or length violation,
+/// including an unknown entity kind.
 pub fn decode_batch(bytes: &[u8]) -> Result<Vec<SignedEvent>, Error> {
+    let batch = decode_batch_tolerant(bytes)?;
+    if batch.retained.is_empty() {
+        Ok(batch.events)
+    } else {
+        Err(Error::WireFormat("unknown entity kind"))
+    }
+}
+
+/// Decode a binary batch, setting aside events of unknown entity kinds
+/// instead of failing the batch, so a device on an older build keeps
+/// syncing (N-03, #251).
+///
+/// # Errors
+/// Returns [`Error::WireFormat`] on any structural or length violation
+/// other than an unknown entity kind.
+pub fn decode_batch_tolerant(bytes: &[u8]) -> Result<DecodedBatch, Error> {
     if bytes.len() > MAX_BATCH_BYTES {
         return Err(Error::WireFormat("batch exceeds MAX_BATCH_BYTES"));
     }
@@ -118,7 +158,7 @@ pub fn decode_batch(bytes: &[u8]) -> Result<Vec<SignedEvent>, Error> {
     }
 
     let mut cursor = 17;
-    let mut events = Vec::with_capacity(count as usize);
+    let mut out = DecodedBatch::default();
     for _ in 0..count {
         if cursor + 4 > bytes.len() {
             return Err(Error::WireFormat("truncated frame length"));
@@ -139,20 +179,44 @@ pub fn decode_batch(bytes: &[u8]) -> Result<Vec<SignedEvent>, Error> {
             return Err(Error::WireFormat("truncated event frame"));
         }
         let frame = &bytes[cursor..cursor + frame_len_usize];
-        let se = decode_event_frame(frame)?;
-        events.push(se);
+        match decode_event_frame(frame)? {
+            Frame::Known(se) => out.events.push(*se),
+            Frame::UnknownKind { event_id, kind } => out.retained.push(RetainedEvent {
+                event_id,
+                entity_kind: kind,
+                frame: single_frame_batch(frame),
+            }),
+        }
         cursor += frame_len_usize;
     }
     if cursor != bytes.len() {
         return Err(Error::WireFormat("trailing bytes after batch"));
     }
-    Ok(events)
+    Ok(out)
+}
+
+/// Wrap one raw event frame in a one-event batch envelope.
+fn single_frame_batch(frame: &[u8]) -> Vec<u8> {
+    let len = u32::try_from(frame.len()).unwrap_or(u32::MAX);
+    let mut buf = Vec::with_capacity(12 + 1 + 4 + 4 + frame.len());
+    buf.extend_from_slice(BATCH_MAGIC);
+    buf.push(WIRE_VERSION);
+    buf.extend_from_slice(&1_u32.to_le_bytes());
+    buf.extend_from_slice(&len.to_le_bytes());
+    buf.extend_from_slice(frame);
+    buf
+}
+
+/// Result of decoding one event frame.
+enum Frame {
+    Known(Box<SignedEvent>),
+    UnknownKind { event_id: Uuid, kind: String },
 }
 
 // ── Encrypted batch envelope ─────────────────────────────────────────
 
 /// HKDF info for deriving the sync-batch key from the Vault Key.
-const SYNC_BATCH_KEY_INFO: &[u8] = b"tock/v1/sync-batch";
+const SYNC_BATCH_KEY_INFO: &[u8] = b"brega/v1/sync-batch";
 
 /// Encrypt a plaintext batch using a key derived from the vault key.
 ///
@@ -212,7 +276,7 @@ fn derive_batch_key(
 
 fn batch_aad(vault_id: &Uuid) -> Vec<u8> {
     let mut aad = Vec::with_capacity(32);
-    aad.extend_from_slice(b"tock-sync-batch-v1|");
+    aad.extend_from_slice(b"brega-sync-batch-v1|");
     aad.extend_from_slice(vault_id.as_bytes());
     aad
 }
@@ -271,7 +335,7 @@ fn encode_event_frame(se: &SignedEvent) -> Vec<u8> {
     buf
 }
 
-fn decode_event_frame(bytes: &[u8]) -> Result<SignedEvent, Error> {
+fn decode_event_frame(bytes: &[u8]) -> Result<Frame, Error> {
     let mut c = Cursor::new(bytes);
 
     let id = c.read_uuid()?;
@@ -301,15 +365,20 @@ fn decode_event_frame(bytes: &[u8]) -> Result<SignedEvent, Error> {
 
     // Entity kind.
     let kind_str = c.read_lp_string()?;
-    let entity_kind = parse_entity_kind(&kind_str)?;
+    let entity_kind = parse_entity_kind(&kind_str);
 
     // Entity id.
     let entity_id = c.read_uuid()?;
 
-    // Op.
+    // Op. A newer build's kind may come with ops this build doesn't know,
+    // so only interpret the op for known kinds; the frame is still fully
+    // read and length-checked below.
     let op_tag = c.read_lp_string()?;
     let op_sub = c.read_lp_bytes()?;
-    let op = parse_op(&op_tag, &op_sub)?;
+    let op = match entity_kind {
+        Some(_) => Some(parse_op(&op_tag, &op_sub)?),
+        None => None,
+    };
 
     // Payload.
     let payload_ct = c.read_lp_bytes()?;
@@ -334,8 +403,14 @@ fn decode_event_frame(bytes: &[u8]) -> Result<SignedEvent, Error> {
     if c.remaining() != 0 {
         return Err(Error::WireFormat("trailing bytes in event frame"));
     }
+    let (Some(entity_kind), Some(op)) = (entity_kind, op) else {
+        return Ok(Frame::UnknownKind {
+            event_id: id,
+            kind: kind_str,
+        });
+    };
 
-    Ok(SignedEvent {
+    Ok(Frame::Known(Box::new(SignedEvent {
         event: Event {
             id,
             device_id,
@@ -352,7 +427,7 @@ fn decode_event_frame(bytes: &[u8]) -> Result<SignedEvent, Error> {
         },
         signature,
         signer,
-    })
+    })))
 }
 
 // ── Helpers ──────────────────────────────────────────────────────────
@@ -440,8 +515,32 @@ impl<'a> Cursor<'a> {
     }
 }
 
-fn parse_entity_kind(s: &str) -> Result<EntityKind, Error> {
-    Ok(match s {
+/// Entity kinds this build knows, as they appear on the wire.
+pub const KNOWN_KINDS: &[&str] = &[
+    "task",
+    "project",
+    "heading",
+    "area",
+    "habit",
+    "habit_entry",
+    "time_block",
+    "focus_session",
+    "annotation",
+    "device",
+    "tag",
+    "tag_link",
+    "habit_skip",
+    "task_reschedule",
+];
+
+/// Whether this build knows the entity kind `s`.
+#[must_use]
+pub fn is_known_kind(s: &str) -> bool {
+    parse_entity_kind(s).is_some()
+}
+
+fn parse_entity_kind(s: &str) -> Option<EntityKind> {
+    Some(match s {
         "task" => EntityKind::Task,
         "project" => EntityKind::Project,
         "heading" => EntityKind::Heading,
@@ -456,7 +555,7 @@ fn parse_entity_kind(s: &str) -> Result<EntityKind, Error> {
         "tag_link" => EntityKind::TagLink,
         "habit_skip" => EntityKind::HabitSkip,
         "task_reschedule" => EntityKind::TaskReschedule,
-        _ => return Err(Error::WireFormat("unknown entity kind")),
+        _ => return None,
     })
 }
 
@@ -694,5 +793,92 @@ mod tests {
         assert_eq!(&encoded[..12], BATCH_MAGIC);
         assert_eq!(encoded[12], 1); // version
         assert_eq!(&encoded[13..17], &[0, 0, 0, 0]); // count = 0
+    }
+
+    /// Rewrite a batch's entity-kind string `from` to `to` (same length),
+    /// as a newer build's kind would appear to this one.
+    fn with_kind(mut batch: Vec<u8>, from: &str, to: &str) -> Vec<u8> {
+        assert_eq!(from.len(), to.len());
+        let mut needle = u32::try_from(from.len()).unwrap().to_le_bytes().to_vec();
+        needle.extend_from_slice(from.as_bytes());
+        let at = batch
+            .windows(needle.len())
+            .position(|w| w == needle.as_slice())
+            .expect("kind in frame");
+        batch[at + 4..at + 4 + to.len()].copy_from_slice(to.as_bytes());
+        batch
+    }
+
+    #[test]
+    fn tolerant_decode_sets_aside_unknown_kinds_and_keeps_the_rest() {
+        let dev = DeviceId::from_bytes([1; 16]);
+        let a = signed_sample(dev, 1);
+        let b = signed_sample(dev, 2);
+        let c = signed_sample(dev, 3);
+        let kind = b.event.entity_kind.as_str();
+        let future: String = "z".repeat(kind.len());
+        let b_future = with_kind(
+            encode_batch(std::slice::from_ref(&b)).unwrap(),
+            kind,
+            &future,
+        );
+        let b_frame = decode_batch_tolerant(&b_future)
+            .unwrap()
+            .retained
+            .remove(0)
+            .frame;
+
+        // Splice the unknown frame between two known ones.
+        let mut mixed = encode_batch(&[a.clone(), c.clone()]).unwrap();
+        mixed[13..17].copy_from_slice(&3_u32.to_le_bytes());
+        let split = 17 + 4 + encode_event_frame(&a).len();
+        let unknown_frame = &b_frame[17..];
+        mixed.splice(split..split, unknown_frame.iter().copied());
+
+        let decoded = decode_batch_tolerant(&mixed).expect("tolerant");
+        assert_eq!(decoded.events.len(), 2);
+        assert_eq!(decoded.events[0].event.id, a.event.id);
+        assert_eq!(decoded.events[1].event.id, c.event.id);
+        assert_eq!(decoded.retained.len(), 1);
+        let kept = &decoded.retained[0];
+        assert_eq!(kept.event_id, b.event.id);
+        assert_eq!(kept.entity_kind, future);
+        assert!(matches!(decode_batch(&mixed), Err(Error::WireFormat(_))));
+
+        // Once the kind is known again, the retained frame decodes intact.
+        let restored = with_kind(kept.frame.clone(), &future, kind);
+        let replayed = decode_batch(&restored).expect("decodes after upgrade");
+        assert_eq!(replayed[0].event.id, b.event.id);
+        assert_eq!(replayed[0].signature.to_bytes(), b.signature.to_bytes());
+    }
+
+    #[test]
+    fn malformed_unknown_kind_frames_are_rejected_not_retained() {
+        let dev = DeviceId::from_bytes([1; 16]);
+        let e = signed_sample(dev, 1);
+        let kind = e.event.entity_kind.as_str();
+        let future = "z".repeat(kind.len());
+        let good = with_kind(
+            encode_batch(std::slice::from_ref(&e)).unwrap(),
+            kind,
+            &future,
+        );
+        assert_eq!(decode_batch_tolerant(&good).unwrap().retained.len(), 1);
+        assert!(is_known_kind(kind) && !is_known_kind(&future));
+
+        // Cut the signer off the frame and fix up the frame length.
+        let mut cut = good[..good.len() - 32].to_vec();
+        let len = u32::from_le_bytes(cut[17..21].try_into().unwrap()) - 32;
+        cut[17..21].copy_from_slice(&len.to_le_bytes());
+        assert!(decode_batch_tolerant(&cut).is_err());
+    }
+
+    #[test]
+    fn known_kinds_list_matches_the_parser() {
+        for k in KNOWN_KINDS {
+            assert!(is_known_kind(k), "{k}");
+            assert_eq!(parse_entity_kind(k).map(|e| e.as_str()), Some(*k));
+        }
+        assert!(!is_known_kind("nope"));
     }
 }

@@ -48,7 +48,8 @@ pub fn encode(data: &[u8]) -> String {
 /// - [`Error::InvalidEncoding`] on an invalid character, or if the
 ///   input does not carry at least `expected_bytes` bytes of data.
 pub fn decode(input: &str, expected_bytes: usize) -> Result<Vec<u8>, Error> {
-    let mut values = Vec::new();
+    // Inputs are often secrets (Secret Key, recovery code): wipe scratch.
+    let mut values = zeroize::Zeroizing::new(Vec::with_capacity(input.len()));
     for ch in input.chars() {
         let ch = match ch {
             '-' | ' ' => continue,
@@ -66,10 +67,11 @@ pub fn decode(input: &str, expected_bytes: usize) -> Result<Vec<u8>, Error> {
         values.push(u8::try_from(val).unwrap_or(0));
     }
 
-    let mut result = Vec::with_capacity(expected_bytes);
+    // Sized so it never reallocates (a reallocation would free an unwiped copy).
+    let mut result = zeroize::Zeroizing::new(Vec::with_capacity(values.len() * 5 / 8 + 1));
     let mut buf: u64 = 0;
     let mut bits: u32 = 0;
-    for val in values {
+    for &val in values.iter() {
         buf = (buf << 5) | u64::from(val);
         bits += 5;
         while bits >= 8 {
@@ -77,11 +79,12 @@ pub fn decode(input: &str, expected_bytes: usize) -> Result<Vec<u8>, Error> {
             result.push(((buf >> bits) & 0xFF) as u8);
         }
     }
-    result.truncate(expected_bytes);
-    if result.len() != expected_bytes {
+    if result.len() < expected_bytes {
         return Err(Error::InvalidEncoding);
     }
-    Ok(result)
+    zeroize::Zeroize::zeroize(&mut result[expected_bytes..]);
+    result.truncate(expected_bytes);
+    Ok(std::mem::take(&mut *result))
 }
 
 /// Group a bare Crockford string into dash-separated runs of

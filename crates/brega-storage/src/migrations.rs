@@ -117,6 +117,11 @@ pub const ALL: &[Migration] = &[
         name: "task_reschedules",
         sql: include_str!("migrations/0018_task_reschedules.sql"),
     },
+    Migration {
+        version: 19,
+        name: "retained_events",
+        sql: include_str!("migrations/0019_retained_events.sql"),
+    },
 ];
 
 /// Compute the sha-256 hex digest of `sql`.
@@ -252,7 +257,7 @@ mod tests {
         let tasks_before = dump(&conn, "SELECT * FROM tasks");
         let areas_before = dump(&conn, "SELECT * FROM areas");
 
-        assert_eq!(migrate(&mut conn).expect("migrate"), 18);
+        assert_eq!(migrate(&mut conn).expect("migrate"), 19);
 
         let tasks_after = dump(
             &conn,

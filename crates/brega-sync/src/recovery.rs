@@ -1,20 +1,6 @@
-//! Recovery key and password/key rotation.
+//! Password and Vault Key rotation.
 //!
-//! ## Recovery key (architecture §5.4)
-//!
-//! A recovery key is 256 bits of CSPRNG entropy encoded as a
-//! **Crockford Base32** string (52 characters, grouped for
-//! readability). The recovery key provides an alternate path to
-//! unwrap the Vault Key without the password.
-//!
-//! ```text
-//! CSPRNG(256 bits)
-//!   → Crockford Base32 encode → 52 chars (+ 1 check char = 53)
-//!   → HKDF(ikm=decoded_bytes, salt=vault_id, info="tock/v1/recovery")
-//!   → RK (32 bytes)
-//!   → AES-256-GCM(RK, nonce, VK, aad=header_prefix)
-//!   → vk_recover_ct
-//! ```
+//! The recovery code lives in `brega_core::vault::recovery` (ADR-022).
 //!
 //! ## Password rotation
 //!
@@ -29,147 +15,10 @@
 
 use brega_core::vault::header::VaultHeader;
 use brega_core::vault::keys::{KeyHierarchy, VaultKey, generate_vault_key};
-use brega_crypto::SecretBytes;
 use brega_crypto::SecretKey;
-use brega_crypto::aead::{self, Key as AeadKey, Nonce};
-use brega_crypto::base32;
-use brega_crypto::kdf::hkdf_sha256_32;
 use uuid::Uuid;
 
 use crate::Error;
-
-/// HKDF info for deriving the recovery key from the raw entropy.
-const RECOVERY_KEY_INFO: &[u8] = b"tock/v1/recovery";
-
-/// AAD for recovery-key VK wrapping.
-const RECOVERY_WRAP_AAD: &[u8] = b"tock-recovery-wrap-v1";
-
-// ── Crockford Base32 ─────────────────────────────────────────────────
-//
-// The Crockford codec lives in `brega-crypto::base32` (shared with the
-// account Secret Key encoding). These thin wrappers preserve the
-// recovery-code API and map crypto errors into the sync error type.
-
-/// Encode bytes to a Crockford Base32 string.
-#[must_use]
-pub fn crockford_encode(data: &[u8]) -> String {
-    base32::encode(data)
-}
-
-/// Decode a Crockford Base32 string to `expected_bytes` bytes.
-///
-/// Normalizes case and ambiguous characters; skips dashes and spaces.
-///
-/// # Errors
-/// Returns [`Error::WireFormat`] on invalid characters or insufficient
-/// input length.
-pub fn crockford_decode(input: &str, expected_bytes: usize) -> Result<Vec<u8>, Error> {
-    base32::decode(input, expected_bytes)
-        .map_err(|_| Error::WireFormat("invalid Crockford Base32 encoding"))
-}
-
-/// Format a Crockford Base32 string with dashes (groups of 4) for
-/// readability: `XXXX-XXXX-XXXX-...`.
-#[must_use]
-pub fn format_recovery_code(code: &str) -> String {
-    base32::group(code, 4)
-}
-
-// ── Recovery key ─────────────────────────────────────────────────────
-
-/// A recovery key: the raw entropy and its Crockford Base32 encoding.
-pub struct RecoveryKey {
-    /// The derived 32-byte key (from HKDF over the raw entropy).
-    key: SecretBytes<32>,
-}
-
-impl RecoveryKey {
-    /// Borrow the derived key.
-    #[must_use]
-    pub const fn as_secret(&self) -> &SecretBytes<32> {
-        &self.key
-    }
-}
-
-impl core::fmt::Debug for RecoveryKey {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.write_str("RecoveryKey<REDACTED>")
-    }
-}
-
-/// Generate a fresh recovery key.
-///
-/// Returns the Crockford Base32 code (for the user to write down) and
-/// the derived recovery key (for wrapping VK).
-///
-/// # Errors
-/// Returns [`Error::Crypto`] on RNG failure.
-pub fn generate_recovery_key(vault_id: Uuid) -> Result<(String, RecoveryKey), Error> {
-    let mut entropy = [0_u8; 32];
-    brega_crypto::random::fill_random(&mut entropy)?;
-    let code = crockford_encode(&entropy);
-    let formatted = format_recovery_code(&code);
-    let key = derive_recovery_key_from_bytes(&entropy, vault_id)?;
-    // Zero the raw entropy — the user has the code.
-    zeroize_bytes(&mut entropy);
-    Ok((formatted, key))
-}
-
-/// Derive a recovery key from a Crockford Base32 code string.
-///
-/// # Errors
-/// Returns [`Error::WireFormat`] on invalid code or [`Error::Crypto`]
-/// on HKDF failure.
-pub fn derive_recovery_key(code: &str, vault_id: Uuid) -> Result<RecoveryKey, Error> {
-    let bytes = crockford_decode(code, 32)?;
-    derive_recovery_key_from_bytes(&bytes, vault_id)
-}
-
-fn derive_recovery_key_from_bytes(entropy: &[u8], vault_id: Uuid) -> Result<RecoveryKey, Error> {
-    let derived = hkdf_sha256_32(entropy, vault_id.as_bytes(), RECOVERY_KEY_INFO)?;
-    Ok(RecoveryKey { key: derived })
-}
-
-/// Wrap the vault key under a recovery key.
-///
-/// Returns `(nonce, ciphertext)` for storage in the vault header.
-///
-/// # Errors
-/// Returns [`Error::Crypto`] on AEAD or RNG failure.
-pub fn wrap_vk_with_recovery(
-    rk: &RecoveryKey,
-    vault_key: &VaultKey,
-) -> Result<([u8; 12], Vec<u8>), Error> {
-    let aead_key = AeadKey::from_secret(rk.key.clone_secret());
-    let nonce = Nonce::try_random()?;
-    let ct = aead::seal(
-        &aead_key,
-        &nonce,
-        RECOVERY_WRAP_AAD,
-        vault_key.as_secret().expose_secret(),
-    )?;
-    Ok((*nonce.as_bytes(), ct))
-}
-
-/// Unwrap the vault key using a recovery key.
-///
-/// # Errors
-/// Returns [`Error::Crypto`] on AEAD failure (wrong recovery key,
-/// tampered ciphertext, etc.).
-pub fn unwrap_vk_from_recovery(
-    rk: &RecoveryKey,
-    nonce: &[u8; 12],
-    ciphertext: &[u8],
-) -> Result<VaultKey, Error> {
-    let aead_key = AeadKey::from_secret(rk.key.clone_secret());
-    let nonce = Nonce::from_bytes(*nonce);
-    let pt = aead::open(&aead_key, &nonce, RECOVERY_WRAP_AAD, ciphertext)?;
-    let bytes: [u8; 32] = pt
-        .as_slice()
-        .try_into()
-        .map_err(|_| Error::Crypto(brega_crypto::Error::InvalidEncoding))?;
-    Ok(VaultKey::from_secret(SecretBytes::new(bytes)))
-}
 
 // ── Password rotation ────────────────────────────────────────────────
 
@@ -258,12 +107,6 @@ pub fn plan_vault_key_rotation(entities: Vec<RotationItem>) -> Result<RotationPl
     })
 }
 
-fn zeroize_bytes(bytes: &mut [u8]) {
-    for b in bytes.iter_mut() {
-        *b = 0;
-    }
-}
-
 #[cfg(test)]
 mod tests {
     #![allow(clippy::expect_used, clippy::unwrap_used)]
@@ -271,7 +114,7 @@ mod tests {
     use super::*;
     use brega_core::vault::generate_vault_key;
     use brega_core::vault::header::{
-        Argon2HeaderParams, FORMAT_VERSION, MAGIC, MIN_COMPAT_VERSION, STORAGE_LAYOUT_V0,
+        Argon2HeaderParams, FORMAT_VERSION, MAGIC, MIN_COMPAT_VERSION, STORAGE_LAYOUT_V1,
     };
     use brega_crypto::SecretKey;
     use time::OffsetDateTime;
@@ -302,7 +145,8 @@ mod tests {
             vk_wrap_nonce: [0; 12],
             vk_wrap_ct: Vec::new(),
             created_at: OffsetDateTime::from_unix_timestamp(1_700_000_000).expect("ts"),
-            storage_layout: STORAGE_LAYOUT_V0.to_string(),
+            storage_layout: STORAGE_LAYOUT_V1.to_string(),
+            recovery: None,
         }
     }
 
@@ -323,92 +167,7 @@ mod tests {
 
     // ── Crockford Base32 ─────────────────────────────────────────────
 
-    #[test]
-    fn crockford_roundtrip() {
-        let data = [0xDE, 0xAD, 0xBE, 0xEF, 0x42];
-        let encoded = crockford_encode(&data);
-        let decoded = crockford_decode(&encoded, data.len()).expect("decode");
-        assert_eq!(decoded, data);
-    }
-
-    #[test]
-    fn crockford_roundtrip_32_bytes() {
-        #[allow(clippy::cast_possible_truncation)]
-        let data: [u8; 32] = core::array::from_fn(|i| i as u8);
-        let encoded = crockford_encode(&data);
-        assert_eq!(encoded.len(), 52); // 256 bits / 5 = 51.2 → 52 chars
-        let decoded = crockford_decode(&encoded, 32).expect("decode");
-        assert_eq!(decoded, data);
-    }
-
-    #[test]
-    fn crockford_handles_dashes_and_spaces() {
-        let data = [0xFF; 4];
-        let encoded = crockford_encode(&data);
-        let formatted = format_recovery_code(&encoded);
-        assert!(formatted.contains('-'));
-        let decoded = crockford_decode(&formatted, 4).expect("decode");
-        assert_eq!(decoded, data);
-    }
-
-    #[test]
-    fn crockford_normalizes_ambiguous_chars() {
-        // 'O' → '0', 'I' → '1', 'L' → '1', lowercase → uppercase
-        let encoded = crockford_encode(&[0]);
-        let lowered = encoded.to_lowercase();
-        let decoded = crockford_decode(&lowered, 1).expect("decode");
-        assert_eq!(decoded, [0]);
-    }
-
-    #[test]
-    fn crockford_rejects_invalid_char() {
-        assert!(crockford_decode("HELLO!", 3).is_err());
-    }
-
-    #[test]
-    fn format_recovery_code_groups_by_four() {
-        let code = "ABCDEFGHMNPQ";
-        let formatted = format_recovery_code(code);
-        assert_eq!(formatted, "ABCD-EFGH-MNPQ");
-    }
-
     // ── Recovery key ─────────────────────────────────────────────────
-
-    #[test]
-    fn recovery_key_generate_and_derive_roundtrip() {
-        let vault_id = Uuid::from_bytes([42; 16]);
-        let (code, rk) = generate_recovery_key(vault_id).expect("gen");
-
-        // Derive from the code.
-        let rk2 = derive_recovery_key(&code, vault_id).expect("derive");
-        assert_eq!(rk.key, rk2.key);
-    }
-
-    #[test]
-    fn recovery_key_wrap_unwrap_vk() {
-        let vault_id = Uuid::from_bytes([42; 16]);
-        let vk = generate_vault_key().expect("vk");
-        let (_code, rk) = generate_recovery_key(vault_id).expect("gen");
-
-        let (nonce, ct) = wrap_vk_with_recovery(&rk, &vk).expect("wrap");
-        let recovered = unwrap_vk_from_recovery(&rk, &nonce, &ct).expect("unwrap");
-        assert_eq!(
-            recovered.as_secret().expose_secret(),
-            vk.as_secret().expose_secret()
-        );
-    }
-
-    #[test]
-    fn recovery_key_wrong_key_fails() {
-        let vault_id = Uuid::from_bytes([42; 16]);
-        let vk = generate_vault_key().expect("vk");
-        let (_code, rk) = generate_recovery_key(vault_id).expect("gen");
-        let (nonce, ct) = wrap_vk_with_recovery(&rk, &vk).expect("wrap");
-
-        // Different recovery key.
-        let (_code2, rk2) = generate_recovery_key(vault_id).expect("gen2");
-        assert!(unwrap_vk_from_recovery(&rk2, &nonce, &ct).is_err());
-    }
 
     // ── Password rotation ────────────────────────────────────────────
 

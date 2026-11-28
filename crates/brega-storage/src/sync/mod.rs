@@ -494,21 +494,157 @@ pub struct IngestSummary {
     pub applied: usize,
     /// Number of conflicts recorded for review.
     pub conflicts: usize,
+    /// Events of unknown entity kinds set aside for a later build.
+    pub retained: usize,
+}
+
+/// Ingest a tolerantly decoded batch: retain events of unknown entity
+/// kinds, then ingest the rest (N-03, #251).
+///
+/// # Errors
+/// As [`ingest_events`].
+pub fn ingest_batch(
+    vault: &OpenVault,
+    batch: &brega_sync::wire::DecodedBatch,
+) -> Result<IngestSummary, Error> {
+    let retained = retain_events(vault.connection(), &batch.retained)?;
+    let mut summary = ingest_events(vault, &batch.events)?;
+    summary.retained += retained;
+    Ok(summary)
+}
+
+/// Durably keep events of unknown kinds. Returns how many were new.
+fn retain_events(
+    conn: &Connection,
+    events: &[brega_sync::wire::RetainedEvent],
+) -> Result<usize, Error> {
+    let now = crate::repo::format_timestamp(OffsetDateTime::now_utc())?;
+    let mut added = 0;
+    for e in events {
+        added += conn.execute(
+            "INSERT OR IGNORE INTO sync_retained_events (event_id, entity_kind, frame, received_at)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![e.event_id.as_bytes().to_vec(), e.entity_kind, e.frame, now],
+        )?;
+    }
+    if added > 0 {
+        tracing::info!(count = added, "retained events of unknown entity kinds");
+    }
+    Ok(added)
+}
+
+/// Apply retained events whose kind this build now knows (run when the
+/// vault opens and before each ingest).
+///
+/// # Errors
+/// As [`ingest_events`].
+pub(crate) fn replay_retained(vault: &OpenVault) -> Result<IngestSummary, Error> {
+    hydrate_new_columns(vault.connection())?;
+    replay_retained_events(vault)
+}
+
+/// Retained events replayed per query page.
+const REPLAY_PAGE: i64 = 256;
+
+/// Ingest retained events whose kind this build now knows, and drop them
+/// from the retained set. Rows of still-unknown kinds are not read.
+///
+/// Each event is applied in its own savepoint together with its removal.
+/// An event that can never apply (bad signature, frame, or payload) is
+/// dropped with a warning; a database error fails the pass (and the sync),
+/// leaving the rest retained for the next attempt.
+fn replay_retained_events(vault: &OpenVault) -> Result<IngestSummary, Error> {
+    let conn = vault.connection();
+    let kinds = brega_sync::wire::KNOWN_KINDS;
+    let mut summary = IngestSummary::default();
+    // Replay in arrival order (rowid) across all now-known kinds, so events
+    // that depend on each other apply in the order they were sent.
+    let placeholders = (0..kinds.len())
+        .map(|i| format!("?{}", i + 3))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let sql = format!(
+        "SELECT rowid, event_id, frame FROM sync_retained_events
+         WHERE rowid > ?1 AND entity_kind IN ({placeholders})
+         ORDER BY rowid LIMIT ?2"
+    );
+    let mut after = 0_i64;
+    loop {
+        let rows: Vec<(i64, Vec<u8>, Vec<u8>)> = {
+            let mut stmt = conn.prepare(&sql)?;
+            let mut args: Vec<rusqlite::types::Value> = vec![after.into(), REPLAY_PAGE.into()];
+            args.extend(
+                kinds
+                    .iter()
+                    .map(|k| rusqlite::types::Value::Text((*k).to_string())),
+            );
+            stmt.query_map(rusqlite::params_from_iter(args), |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })?
+            .collect::<Result<_, _>>()?
+        };
+        let Some(&(last, _, _)) = rows.last() else {
+            break;
+        };
+        after = last;
+        for (_, id, frame) in rows {
+            let outcome = crate::repo::in_savepoint(conn, || {
+                let events =
+                    brega_sync::wire::decode_batch(&frame).map_err(|_| Error::EventLogIntegrity)?;
+                let applied = ingest_known(vault, &events)?;
+                delete_retained(conn, &id)?;
+                Ok(applied)
+            });
+            match outcome {
+                Ok(s) => {
+                    summary.applied += s.applied;
+                    summary.conflicts += s.conflicts;
+                }
+                Err(e @ (Error::EventLogIntegrity | Error::Crypto(_))) => {
+                    tracing::warn!(error = %e, "dropping retained event that cannot apply");
+                    delete_retained(conn, &id)?;
+                }
+                Err(e) => return Err(e),
+            }
+        }
+    }
+    if summary.applied > 0 {
+        tracing::info!(count = summary.applied, "replayed retained events");
+    }
+    Ok(summary)
+}
+
+fn delete_retained(conn: &Connection, event_id: &[u8]) -> Result<(), Error> {
+    conn.execute(
+        "DELETE FROM sync_retained_events WHERE event_id = ?1",
+        params![event_id],
+    )?;
+    Ok(())
 }
 
 /// Verify, decrypt, conflict-resolve, and materialize a batch of remote
 /// events into the domain tables.
 ///
 /// Self-events and already-present events are skipped. Updates heads,
-/// journal, vector clock, and records any conflicts.
+/// journal, vector clock, and records any conflicts. Events retained from an
+/// earlier build because their kind was unknown are replayed first, once
+/// this build knows their kind (#251).
 ///
 /// # Errors
 /// - [`Error::EventLogIntegrity`] if an event fails signature or AEAD
 ///   verification, or its payload cannot be decoded.
 /// - [`Error::Sqlite`] on persistence failure.
 pub fn ingest_events(vault: &OpenVault, events: &[SignedEvent]) -> Result<IngestSummary, Error> {
+    hydrate_new_columns(vault.connection())?;
+    let replayed = replay_retained_events(vault)?;
+    let mut summary = ingest_known(vault, events)?;
+    summary.applied += replayed.applied;
+    summary.conflicts += replayed.conflicts;
+    Ok(summary)
+}
+
+fn ingest_known(vault: &OpenVault, events: &[SignedEvent]) -> Result<IngestSummary, Error> {
     let conn = vault.connection();
-    hydrate_new_columns(conn)?;
     let log = EventLog::new(vault);
     let mut clock = state::load_vector_clock(conn)?;
     let mut summary = IngestSummary::default();

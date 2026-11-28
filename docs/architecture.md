@@ -636,7 +636,7 @@ A pure function in `brega-core` (`domain::review`) reports, per area and for one
 ```sql
 PRAGMA journal_mode = WAL;
 PRAGMA foreign_keys = ON;
-PRAGMA application_id = 0x4B414644;  -- 'KAFD'
+PRAGMA application_id = 0x42524741;  -- 'BRGA'
 PRAGMA user_version  = 1;             -- bumped on every migration
 
 -- ───────────── workspace meta ─────────────
@@ -955,7 +955,7 @@ Rationale: a separate EAV `uda_values` table would force JOINs on every list que
   - `data.rs` — optional Rust-side data backfill (re-encryption, re-derive caches)
   - `checksum` — sha256 verified at startup
 - On open, core compares `user_version` to highest-known migration; missing migrations run in a single transaction.
-- **Mixed-version sync (R-13):** a device on an older schema applies the columns it knows from a newer device's events and keeps the rest in its sync journal, so its own edits send them back. Before an upgrade runs migrations, the synced tables' column sets are recorded; the next sync fills newly added columns from those journal values instead of emitting updates that clear them. A column absent from the journal and NULL now is unchanged, so adding a column emits no update per row. Existing rows are updated in place, never deleted and re-inserted. New entity kinds additionally need #251 (older builds currently reject unknown kinds).
+- **Mixed-version sync (R-13):** a device on an older schema applies the columns it knows from a newer device's events and keeps the rest in its sync journal, so its own edits send them back. Before an upgrade runs migrations, the synced tables' column sets are recorded; the next sync fills newly added columns from those journal values instead of emitting updates that clear them. A column absent from the journal and NULL now is unchanged, so adding a column emits no update per row. Existing rows are updated in place, never deleted and re-inserted. Events of an entity kind an older build doesn't know are kept verbatim (`sync_retained_events`, device-local) instead of failing the batch, and are verified and applied by the first sync after an upgrade (#251).
 - **Backward-compat rule:** within a major version, additive only. Destructive changes require a major bump and an export/re-import migration. The vault format header (§5.2) carries a `min_compatible_version`; older clients refuse to open newer vaults.
 
 ### 3.5 Common-query indexes (rationale)
@@ -1163,7 +1163,7 @@ Brega's encryption design is adapted for an event-sourced workload.
                      │  Argon2id            └───────────────┬────────────────┘
                      │  (t=3, m=64 MiB,                     │  HKDF-SHA256
                      │   p=1, 32-byte out)                  │  salt = account_id (16 B)
-                     │  salt = vault.kdf_salt (16 B)        │  info = "Tock/2skd/v1/secret-key"
+                     │  salt = vault.kdf_salt (16 B)        │  info = "brega/2skd/v1/secret-key"
                      ▼                                      ▼
             ┌──────────────────┐                  ┌──────────────────┐
             │  K_pw (32 B)     │                  │  K_sk (32 B)     │
@@ -1176,7 +1176,7 @@ Brega's encryption design is adapted for an event-sourced workload.
                   └────────────────────┬────────────────┘
                                        │  HKDF-SHA256, salt = vault.hkdf_salt (32 B)
                   ┌────────────────────┼──────────────────────────┐
-                  │ info="Tock/v1/mek"   │ info="Tock/v1/srp-x"
+                  │ info="brega/v1/mek"   │ info="brega/v1/srp-x"
                   ▼                         ▼
        ┌─────────────────────┐   ┌─────────────────────────────┐
        │  MEK (32 B)         │   │  SRP-6a private x           │
@@ -1188,7 +1188,7 @@ Brega's encryption design is adapted for an event-sourced workload.
        ┌─────────────────────┐
        │  Vault Key  VK (32B)│  ← random per vault, generated at vault creation
        └──────────┬──────────┘
-                  │  HKDF-SHA256, salt = VK, info = "Tock/v1/item/" || entity_kind
+                  │  HKDF-SHA256, salt = VK, info = "brega/v1/item/" || entity_kind
                   ▼
        ┌─────────────────────────────────────┐
        │  Domain Key  DK_kind (32 B per kind)│  e.g. DK_task, DK_habit, DK_block, DK_event
@@ -1216,55 +1216,41 @@ Notes:
   critical for sync: a remote peer holding only VK can decrypt any item by UUID.
 - **AAD discipline**: every AEAD operation includes a domain-separated AAD tag (see §5.3).
 
-### 5.2 Vault format (`.kafvault`)
+### 5.2 Vault format v3 (`.bregavault/` package)
 
-Binary, little-endian, version-prefixed. Header is fixed at 256 bytes; body is the SQLite database file. In the deferred SQLCipher-backed layout the body is encrypted at the page level by SQLCipher (the bundled feature) keyed by VK. **The 1.0 build ships the app-layer-AEAD layout** (`storage_layout = "sqlite-plain-app-aead-v0"`): a plain SQLite body whose sensitive payloads are AEAD-encrypted under VK (see §5.3), with page-level SQLCipher deferred post-1.0 per [ADR-014](adr/ADR-014-at-rest-encryption-app-layer-aead.md).
+Defined in [ADR-022](adr/ADR-022-vault-format-v3.md). A vault is a directory:
 
 ```
-Offset  Size  Field                  Notes
-──────  ────  ─────────────────────  ─────────────────────────────────────────
-0x0000   4    magic                  "KAFD" (0x4B 0x41 0x46 0x44)
-0x0004   2    format_version         u16 = 2   (v2: two-secret / ADR-011)
-0x0006   2    min_compatible_version u16 = 2
-0x0008  16    vault_id               UUIDv7
-0x0018  16    account_id             server-assigned account UUID (ADR-011)
-0x0028   2    kdf_version            u16 (selects 2SKD params + HKDF info labels)
-0x002A   6    _reserved
-0x0030  16    kdf_salt               Argon2id salt (K_pw)
-0x0040  32    hkdf_salt              HKDF salt (URK → MEK / SRP-x)
-0x0060   4    argon2_t               u32 iterations (3)
-0x0064   4    argon2_m_kib           u32 memory KiB (65536)
-0x0068   1    argon2_p               u8 parallelism (1)
-0x0069   3    _reserved
-0x006C  12    vk_wrap_nonce          AES-GCM nonce (MEK key-wrap, URK path)
-0x0078  48    vk_wrap_ct             32 B wrapped VK + 16 B tag
-0x00A8  32    srp_verifier_hash      SHA-256 of SRP verifier (server stores v)
-0x00C8  16    created_at_ts          ISO8601 (truncated, padded)
-0x00DC   4    flags                  bit 1: padding_enabled (bit 0 has_recovery removed)
-0x00E0  32    _reserved
-0x0100   0    --- end of header (256 B) ---
-0x0100   N    sqlcipher database     SQLite file, page-encrypted with VK (deferred; 1.0 body is plain SQLite with app-layer AEAD payloads — ADR-014)
+vault.bregavault/
+├── header      non-secret VaultHeader (VaultHeader::to_bytes), written atomically
+└── vault.db    SQLCipher 4 database, raw key = HKDF(VK, salt = vault_id, "brega/v3/sqlcipher")
 ```
 
-The Secret Key (in any form) is **never** stored in the header — only `account_id` and
-`kdf_version` bind the vault to its account and KDF generation. The former recovery-path fields
-(`vk_recover_nonce`, `vk_recover_ct`, `has_recovery`) are removed (ADR-011: Emergency Kit is the
-sole recovery path).
+Header fields (`brega-core::vault::header`): magic `"BRGA"`, `format_version = 3`,
+`min_compatible_version = 3`, `vault_id`, `account_id`, `created_at`,
+`storage_layout = "package-sqlcipher4-v1"`, and up to two **key slots** wrapping VK:
 
-Header itself is integrity-protected: the AES-GCM operation that unwraps VK uses the header bytes
-`[0x0000, 0x006C)` as AAD, so any tampering with format/version, `vault_id`, `account_id`,
-`kdf_version`, or the salts/params is detected.
+| Slot | Fields | Wrapping key | AAD |
+| --- | --- | --- | --- |
+| Recovery (app) | `recovery_salt`, `recovery_nonce`, `recovery_ct` | `HKDF(recovery code, salt, "brega/v3/recovery-wrap")` | identity fields + salt |
+| Password (dormant CLI) | `kdf_version`, `kdf_salt`, `hkdf_salt`, `argon2_*`, `vk_wrap_nonce`, `vk_wrap_ct` | MEK from password + Secret Key (§5.1) | identity + KDF fields |
+
+An empty `vk_wrap_ct` means no password slot. The app's everyday unlock reads VK from
+the iCloud Keychain and uses no slot; a wrong key fails when SQLCipher cannot read the
+database. Any failure surfaces as `InvalidVaultOrCredentials`. The Secret Key and the
+recovery code are never stored. Pre-v3 vaults (a single SQLite file, magic `"KAFD"`) are
+refused with a re-init error.
 
 ### 5.3 Per-item encryption flow
 
-For event-sourced sync, the unit of encryption is the **event payload**, not the row. In 1.0 local storage is a plain SQLite database with **app-layer AEAD** on sensitive payloads (VK-keyed) for at-rest protection (SQLCipher page-level encryption deferred post-1.0 — [ADR-014](adr/ADR-014-at-rest-encryption-app-layer-aead.md)); events carry their own AEAD envelope so they can transit untrusted servers regardless of the local storage format.
+For event-sourced sync, the unit of encryption is the **event payload**, not the row. Local storage is SQLCipher-encrypted (§5.2); events additionally carry their own AEAD envelope so they can transit untrusted servers regardless of the local storage format.
 
 ```
 Encrypt event(entity_kind, entity_id, op, payload_json):
-  1.  DK   ← HKDF(salt=VK, info="Tock/v1/item/"||entity_kind, len=32)
+  1.  DK   ← HKDF(salt=VK, info="brega/v1/item/"||entity_kind, len=32)
   2.  IK   ← HKDF(salt=DK, info="item/"||entity_id, len=32)
   3.  nonce ← random 12 B  (or deterministic from (event_id) for dedup; default random)
-  4.  AAD  ← "tock|v1|"||entity_kind||"|"||entity_id||"|"||op||"|"||lamport_be||"|"||device_id
+  4.  AAD  ← "brega|v1|"||entity_kind||"|"||entity_id||"|"||op||"|"||lamport_be||"|"||device_id
   5.  padded_pt ← pad(payload_json, bucket(len(payload_json)))     // size-bucket padding
   6.  ct, tag ← AES-256-GCM(IK, nonce, padded_pt, AAD)
   7.  emit Event { payload_ct = ct||tag, payload_nonce = nonce, aad = AAD, … }
@@ -1279,25 +1265,19 @@ Decrypt:
 
 Size-bucket padding rounds plaintext up to the next power-of-two bucket within `[64, 128, 256, 512, 1024, 2048, 4096, 8192]`; payloads larger than 8 KiB are padded to the next multiple of 4 KiB. Padding byte = `0x00`, with a 2-byte big-endian length prefix at the start of the plaintext so the original length is recoverable.
 
-### 5.4 Recovery — Emergency Kit (sole path)
+### 5.4 Recovery
 
-Per [ADR-011](adr/ADR-011-account-based-self-host-two-secret-auth.md), the **Emergency Kit is
-the only recovery path**. The former 24-word recovery key and the `vk_recover_ct` escrow are
-**removed**.
+**App (v1, [ADR-022](adr/ADR-022-vault-format-v3.md)):** VK lives in the iCloud Keychain: a
+synchronizable item bootstraps the user's other device, and a device-only item protected by
+`.biometryCurrentSet` is used for everyday unlock. The **recovery code** (128-bit, 26 Crockford
+Base32 characters, shown once at vault creation and resettable) unwraps VK from the header's
+recovery slot on a device without Keychain access, together with the synced vault data or an
+encrypted backup (whose manifest carries the header). Losing both the Keychain copies and the
+recovery code makes the data **unrecoverable by design**.
 
-- **Emergency Kit contents** (printable / savable, presented with a "save now" gate before
-  onboarding completes):
-  - the **sign-in address** (server URL),
-  - the **account email**,
-  - the **Secret Key** (`A4-<accountID>-<6 groups>-<checksum>`, 128-bit, Crockford Base32),
-  - a blank space for the user to optionally record the password (Brega never stores it).
-- **Recovery / new-device flow** = ordinary sign-in: password + Secret Key → `URK` → `MEK` →
-  unwrap `VK` → pull and decrypt. There is **no** server-side reset and **no** VK escrow.
-- **Loss model:** losing the Secret Key with no Emergency Kit means the data is **unrecoverable
-  by design**. This is stated plainly to users at account creation.
-
-The Secret Key is generated client-side, never transmitted to the server, and cached in the
-platform keystore on signed-in devices.
+**Dormant CLI / self-host ([ADR-011](adr/ADR-011-account-based-self-host-two-secret-auth.md)):**
+the Emergency Kit (sign-in address, account email, Secret Key) plus the password unwraps VK
+from the password slot.
 
 ### 5.5 Threat model
 
@@ -1311,7 +1291,7 @@ platform keystore on signed-in devices.
 - **Lost Secret Key with no Emergency Kit** — **not** recoverable; this is a deliberate trade-off (ADR-011), not a protected scenario.
 - **Cross-item key reuse** — defeated by per-item HKDF derivation.
 - **Backup theft / tampering** — a backup archive is outer-encrypted under a
-  domain-separated backup key (`HKDF(VK, "Tock/v1/backup")`) with an authenticated
+  domain-separated backup key (`HKDF(VK, "brega/v1/backup")`) with an authenticated
   manifest (account/vault binding, event high-water mark, snapshot hash) that defeats
   truncation/rollback; opening it still requires password **and** Secret Key. A raw
   copy of the plaintext-at-rest SQLite file is **not** a backup ([ADR-018](adr/ADR-018-backup-restore-format-and-modes.md), §5.8).
@@ -1347,9 +1327,9 @@ SRP-backed accounts are available in **self-hosted** mode too (multi-user: one `
 Client                                                Server
 ──────                                                ──────
 password, secret_key, account_id
-URK       ← Argon2id(password, kdf_salt) XOR HKDF(secret_key, account_id, "Tock/2skd/v1/secret-key")
+URK       ← Argon2id(password, kdf_salt) XOR HKDF(secret_key, account_id, "brega/2skd/v1/secret-key")
 salt_srp  ← random 16 B (independent of kdf_salt)
-x         ← HKDF( ikm=URK, salt=salt_srp, info="Tock/v1/srp-x" )   (reduced mod N)
+x         ← HKDF( ikm=URK, salt=salt_srp, info="brega/v1/srp-x" )   (reduced mod N)
 v         ← g^x  mod N
                        ──── (account_id, salt_srp, v) ───►
                                                        store (account_id, salt_srp, v, role)
@@ -1369,8 +1349,8 @@ A ← g^a mod N
                                                        B ← (k*v + g^b) mod N    [k = H(N, g)]
                           ◄──── (salt_srp, B) ─────
 u   ← H(A, B)
-URK ← Argon2id(password, kdf_salt) XOR HKDF(secret_key, account_id, "Tock/2skd/v1/secret-key")
-x   ← HKDF( ikm=URK, salt=salt_srp, info="Tock/v1/srp-x" )   (reduced mod N)
+URK ← Argon2id(password, kdf_salt) XOR HKDF(secret_key, account_id, "brega/2skd/v1/secret-key")
+x   ← HKDF( ikm=URK, salt=salt_srp, info="brega/v1/srp-x" )   (reduced mod N)
 S_c ← (B − k*g^x)^(a + u*x)  mod N
 K_c ← H(S_c)
 M1  ← H( H(N) XOR H(g) || H(account_id) || salt_srp || A || B || K_c )
@@ -1447,7 +1427,7 @@ a raw copy of the local SQLite file is a **plaintext archive** — not a safe ba
 
 The default backup is a **consistent full snapshot of the database** wrapped in an
 outer AEAD envelope under a domain-separated **backup key**
-`BK ← HKDF(VK, salt = random, info = "Tock/v1/backup")`, with a fresh nonce and an
+`BK ← HKDF(VK, salt = random, info = "brega/v1/backup")`, with a fresh nonce and an
 **authenticated manifest** (format tag, `account_id`, `vault_id`, `kdf_version`,
 event high-water mark, snapshot hash) bound as AAD. The manifest is what defeats
 **truncation and rollback** — per-item event AEAD authenticates each event in
@@ -1558,12 +1538,12 @@ A **conflict log** (queryable via `brega sync conflicts`) surfaces LWW-losers fo
 
 - Every **1000 events globally** or **30 days**, whichever comes first, a snapshot is produced:
   1. Materialize the full entity set into a CBOR document.
-  2. Encrypt with `IK ← HKDF(VK, info="Tock/v1/snapshot/" || snapshot_uuid)`; same envelope as events.
+  2. Encrypt with `IK ← HKDF(VK, info="brega/v1/snapshot/" || snapshot_uuid)`; same envelope as events.
   3. Store as a `snapshots` row referencing the highest included `event.id`.
   4. After snapshot is replicated to ≥1 peer, the originating events older than the snapshot can be **tombstoned** (kept as `(id, lamport, device_id)` triples for causality but payload set to NULL).
 - New devices onboarding fetch the latest snapshot first, then events after it. This bounds startup time at O(snapshots + recent events).
 - Snapshots are **never authoritative for conflict detection** — they are a cache. The vector-clock state lives in the (possibly tombstoned) event metadata.
-- This **sync** snapshot is distinct from a **backup** ([ADR-018](adr/ADR-018-backup-restore-format-and-modes.md), §5.8): it is a per-vault event-store cache keyed by `HKDF(VK, "Tock/v1/snapshot/…")` and lives inside the vault, whereas a backup is a self-contained, outer-encrypted archive (keyed by `HKDF(VK, "Tock/v1/backup")`) meant for recovery. They share the VK root but not the key label or purpose.
+- This **sync** snapshot is distinct from a **backup** ([ADR-018](adr/ADR-018-backup-restore-format-and-modes.md), §5.8): it is a per-vault event-store cache keyed by `HKDF(VK, "brega/v1/snapshot/…")` and lives inside the vault, whereas a backup is a self-contained, outer-encrypted archive (keyed by `HKDF(VK, "brega/v1/backup")`) meant for recovery. They share the VK root but not the key label or purpose.
 
 ### 6.5 Device onboarding flow
 
@@ -1613,7 +1593,7 @@ Existing device E                    New device N                     Server S
                                                                     S returns device_id_N
 
 5. E computes shared_secret = X25519(es, ep_N)
-   E derives wrap_key = HKDF(shared_secret, info="Tock/v1/onboard")
+   E derives wrap_key = HKDF(shared_secret, info="brega/v1/onboard")
    E AEAD-encrypts VK with wrap_key → onboarding_blob
 
 6. E --(POST onboarding_blob, target=device_id_N)--> S
@@ -2954,7 +2934,7 @@ Eight phases. Each ships a usable artifact to keep dogfooding pressure high. Est
 - Workspace `Cargo.toml`, `rust-toolchain.toml` pinned, `cargo deny`, `cargo clippy -D warnings`, `cargo fmt --check` in CI.
 - CI/CD: GitHub Actions for Linux/macOS/Windows, code coverage, release artifacts (cargo-dist), signed binaries for macOS, Homebrew tap, Nix flake.
 - Crypto primitives wrapped (AES-256-GCM, Argon2id, HKDF-SHA256, X25519, Ed25519) behind `brega-crypto` crate with property tests.
-- Vault: SQLite + app-layer encryption shipped for 1.0 (`sqlite-plain-app-aead-v0`); SQLCipher deferred post-1.0 (decision resolved in [ADR-014](adr/ADR-014-at-rest-encryption-app-layer-aead.md)); migration framework.
+- Vault: SQLite + app-layer encryption (`sqlite-plain-app-aead-v0`), later replaced by the SQLCipher package format v3 ([ADR-022](adr/ADR-022-vault-format-v3.md)); migration framework.
 - Event log skeleton (append-only, signed, deterministic IDs).
 - `tracing`-based logging with redaction filter for vault data.
 - **Testable**: `brega vault init/unlock/lock/status` works; passes property tests; round-trips encrypted writes.

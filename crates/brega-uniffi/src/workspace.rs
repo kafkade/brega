@@ -155,6 +155,25 @@ impl core::fmt::Debug for Workspace {
 }
 
 /// Internal helper: acquire the mutex and require the vault to be open.
+impl Workspace {
+    /// Wrap an already-open vault.
+    pub(crate) fn from_vault(vault: OpenVault, path: String) -> Arc<Self> {
+        Arc::new(Self {
+            vault: Mutex::new(Some(vault)),
+            path,
+        })
+    }
+
+    /// Lock the vault mutex.
+    pub(crate) fn lock_vault(
+        &self,
+    ) -> Result<std::sync::MutexGuard<'_, Option<OpenVault>>, BregaError> {
+        self.vault.lock().map_err(|_| BregaError::InternalError {
+            message: "workspace mutex poisoned".into(),
+        })
+    }
+}
+
 macro_rules! with_vault {
     ($self:expr, |$conn:ident| $body:expr) => {{
         let guard = $self.vault.lock().map_err(|_| BregaError::InternalError {
@@ -312,15 +331,18 @@ impl Workspace {
         &self,
         frames: Vec<Vec<u8>>,
     ) -> Result<BregaSyncIngestSummary, BregaError> {
-        let mut events = Vec::new();
+        let mut batch = wire::DecodedBatch::default();
         for frame in frames {
-            events.extend(wire::decode_batch(&frame)?);
+            let mut decoded = wire::decode_batch_tolerant(&frame)?;
+            batch.events.append(&mut decoded.events);
+            batch.retained.append(&mut decoded.retained);
         }
         let summary =
-            self.with_open_vault(|vault| sync::ingest_events(vault, &events).map_err(Into::into))?;
+            self.with_open_vault(|vault| sync::ingest_batch(vault, &batch).map_err(Into::into))?;
         Ok(BregaSyncIngestSummary {
             applied: u32::try_from(summary.applied).unwrap_or(u32::MAX),
             conflicts: u32::try_from(summary.conflicts).unwrap_or(u32::MAX),
+            retained: u32::try_from(summary.retained).unwrap_or(u32::MAX),
         })
     }
 

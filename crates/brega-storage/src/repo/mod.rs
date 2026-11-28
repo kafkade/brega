@@ -45,13 +45,26 @@ pub(crate) fn in_savepoint<T>(
     f: impl FnOnce() -> Result<T, Error>,
 ) -> Result<T, Error> {
     conn.execute_batch("SAVEPOINT brega_repo_op")?;
-    match f() {
-        Ok(v) => {
-            conn.execute_batch("RELEASE brega_repo_op")?;
-            Ok(v)
+    // SQLite may already have rolled the savepoint back (e.g. on SQLITE_FULL);
+    // then there is nothing to clean up. A cleanup failure never hides the
+    // original error.
+    let rollback = || {
+        if !conn.is_autocommit()
+            && let Err(e) = conn.execute_batch("ROLLBACK TO brega_repo_op; RELEASE brega_repo_op")
+        {
+            tracing::warn!(error = %e, "savepoint rollback failed");
         }
+    };
+    match f() {
+        Ok(v) => match conn.execute_batch("RELEASE brega_repo_op") {
+            Ok(()) => Ok(v),
+            Err(e) => {
+                rollback();
+                Err(e.into())
+            }
+        },
         Err(e) => {
-            let _ = conn.execute_batch("ROLLBACK TO brega_repo_op; RELEASE brega_repo_op");
+            rollback();
             Err(e)
         }
     }

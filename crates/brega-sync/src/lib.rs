@@ -46,7 +46,7 @@ pub use error::Error;
 pub use conflict::{ConflictEntry, ConflictPolicy, ConflictResolution, EventRelation};
 pub use engine::{IngestAction, IngestResult};
 pub use pairing::{PairingInvite, PairingSecret};
-pub use recovery::{RecoveryKey, RotationPlan};
+pub use recovery::RotationPlan;
 pub use revocation::{DeviceRegistryEntry, DeviceStatus, RevocationRecord};
 pub use transport::{
     EncryptedSnapshot, OnboardingBlob, PullBatch, PushAck, SnapshotId, SyncCursor, Transport,

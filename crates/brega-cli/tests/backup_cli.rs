@@ -103,8 +103,8 @@ fn create_then_disaster_recovery_restore_roundtrips() {
     );
     assert!(archive.exists(), "the archive file should be written");
 
-    // Simulate total loss of the device: delete the vault file.
-    std::fs::remove_file(&sb.vault).expect("remove vault");
+    // Simulate total loss of the device: delete the vault package.
+    std::fs::remove_dir_all(&sb.vault).expect("remove vault");
     assert!(!sb.vault.exists());
 
     // Restore in disaster-recovery mode.

@@ -29,12 +29,10 @@
 
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use brega_core::vault::VaultHeader;
 use brega_server::ServerMode;
 
 /// One account password shared by every device (with the Secret Key it unlocks
@@ -222,34 +220,20 @@ impl Device {
             .collect()
     }
 
-    /// Read a 16-byte `vault_meta` value (e.g. `vault_id`, `account_id`).
+    /// Read a 16-byte header id (`vault_id` or `account_id`).
     fn meta_id(&self, key: &str) -> Vec<u8> {
-        let conn = open_readonly_with_retry(&self.vault);
-        conn.query_row("SELECT value FROM vault_meta WHERE key = ?1", [key], |r| {
-            r.get::<_, Vec<u8>>(0)
-        })
-        .unwrap_or_else(|e| panic!("read vault_meta[{key}]: {e}"))
+        let header = brega_storage::vault::read_header(&self.vault).expect("read header");
+        match key {
+            "vault_id" => header.vault_id.as_bytes().to_vec(),
+            "account_id" => header.account_id.as_bytes().to_vec(),
+            other => panic!("unknown header id {other}"),
+        }
     }
 
-    /// Reconstruct the local wrapped header bytes from `vault_meta` — exactly
-    /// what `adopt` uploads to the server.
+    /// The local header bytes — exactly what `adopt` uploads to the server.
     fn local_header_bytes(&self) -> Vec<u8> {
-        let conn = open_readonly_with_retry(&self.vault);
-        let mut stmt = conn
-            .prepare("SELECT key, value FROM vault_meta")
-            .expect("prepare meta");
-        let mut map: BTreeMap<String, Vec<u8>> = BTreeMap::new();
-        let rows = stmt
-            .query_map([], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, Vec<u8>>(1)?))
-            })
-            .expect("query meta");
-        for row in rows {
-            let (k, v) = row.expect("meta row");
-            map.insert(k, v);
-        }
-        VaultHeader::from_meta(&map)
-            .expect("parse local header")
+        brega_storage::vault::read_header(&self.vault)
+            .expect("read header")
             .to_bytes()
     }
 }

@@ -1,17 +1,29 @@
-//! Vault header — metadata that lives alongside the encrypted vault.
+//! Vault header — the non-secret metadata stored next to the encrypted
+//! database (format v3, ADR-022).
 //!
 //! The header has no I/O: it serializes to a `BTreeMap<&'static str,
-//! Vec<u8>>` and the storage layer is responsible for persisting that
-//! map (today: as rows in a `vault_meta` table; future: as a 256-byte
-//! binary prelude when `SQLCipher` integration lands).
+//! Vec<u8>>` (and [`VaultHeader::to_bytes`]); the storage layer writes it as
+//! the `header` file inside the vault package, readable before unlock.
+//!
+//! ## Key slots
+//!
+//! The Vault Key (VK) is wrapped in up to two slots:
+//!
+//! - **Recovery** — under a key derived from the recovery code
+//!   ([`crate::vault::recovery`]). Present on vaults created by the app.
+//! - **Password** — under MEK from password + Secret Key (2SKD, ADR-011).
+//!   Present on vaults created by the dormant CLI. Absent when
+//!   `vk_wrap_ct` is empty; the KDF fields are then unused.
+//!
+//! The app's everyday unlock uses VK from the Keychain and needs no slot.
 //!
 //! ## Tamper resistance
 //!
-//! Every field that participates in key derivation is bound into the
-//! AES-GCM AAD that wraps the Vault Key. An attacker who flips bits in
-//! the header (e.g. weakens Argon2 parameters or swaps salts) will see
-//! the same `InvalidVaultOrCredentials` error as someone who typed the
-//! wrong password — they cannot distinguish.
+//! Each slot's AES-GCM AAD binds the header fields it depends on: the
+//! identity fields ([`VaultHeader::identity_aad`]) for the recovery slot,
+//! plus the KDF parameters ([`VaultHeader::canonical_aad`]) for the
+//! password slot. Tampering surfaces as `InvalidVaultOrCredentials`,
+//! indistinguishable from a wrong secret.
 
 use std::collections::BTreeMap;
 
@@ -21,31 +33,37 @@ use uuid::Uuid;
 
 use crate::Error;
 
-/// Four-byte magic identifier (`b"KAFD"`).
-pub const MAGIC: [u8; 4] = *b"KAFD";
+/// Four-byte magic identifier (`b"BRGA"`).
+pub const MAGIC: [u8; 4] = *b"BRGA";
 
-/// Current on-disk vault format version.
-///
-/// Bumped to `2` for the two-secret key derivation (2SKD, ADR-011):
-/// the header now carries `account_id` and `kdf_version`, and the key
-/// hierarchy roots in the Unlock Root Key (password + Secret Key)
-/// instead of the password alone.
-pub const FORMAT_VERSION: u16 = 2;
+/// Magic of pre-v3 vaults (`b"KAFD"`); recognized only to refuse them.
+pub const LEGACY_MAGIC: [u8; 4] = *b"KAFD";
 
-/// Lowest format version this build can open. Files with a higher
-/// `format_version` than [`FORMAT_VERSION`] are refused.
+/// Current vault format version.
 ///
-/// 2SKD vaults are not backward-compatible with password-only `v1`
-/// vaults; those must be re-initialized (pre-1.0, no automatic
-/// migration). See [`VaultHeader::from_meta`].
-pub const MIN_COMPAT_VERSION: u16 = 2;
+/// `3` (ADR-022): package layout with a `SQLCipher` database keyed from the
+/// Vault Key, brega key labels, and key slots (recovery, password).
+pub const FORMAT_VERSION: u16 = 3;
 
-/// Storage layout marker for this build.
-///
-/// Distinguishes the Phase 0 plain-SQLite-with-app-AEAD format from a
-/// future `SQLCipher`-backed format. When `SQLCipher` integration lands, a
-/// migration will need to handle this transition explicitly.
-pub const STORAGE_LAYOUT_V0: &str = "sqlite-plain-app-aead-v0";
+/// Lowest format version this build can open. Older vaults must be
+/// re-initialized (export → re-init → import); see
+/// [`VaultHeader::from_meta`] and ADR-022.
+pub const MIN_COMPAT_VERSION: u16 = 3;
+
+/// Storage layout of this build: a package directory holding the header
+/// and a `SQLCipher` 4 database.
+pub const STORAGE_LAYOUT_V1: &str = "package-sqlcipher4-v1";
+
+/// The Vault Key wrapped under a key derived from the recovery code.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecoveryWrap {
+    /// HKDF salt for the wrapping key (32 bytes, random per wrap).
+    pub salt: [u8; 32],
+    /// AES-GCM nonce.
+    pub nonce: [u8; 12],
+    /// AES-GCM ciphertext of VK plus tag (48 bytes).
+    pub ct: Vec<u8>,
+}
 
 /// Argon2id parameters as stored in the header.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -89,13 +107,43 @@ pub struct VaultHeader {
     pub vk_wrap_ct: Vec<u8>,
     /// When the vault was created.
     pub created_at: OffsetDateTime,
-    /// Identifier for the on-disk storage layout (see [`STORAGE_LAYOUT_V0`]).
+    /// Identifier for the on-disk storage layout (see [`STORAGE_LAYOUT_V1`]).
     pub storage_layout: String,
+    /// Recovery slot, if present.
+    pub recovery: Option<RecoveryWrap>,
 }
 
 impl VaultHeader {
-    /// Build the canonical AAD used when wrapping/unwrapping VK with
-    /// AES-256-GCM.
+    /// Whether the password + Secret Key slot is present.
+    #[must_use]
+    pub const fn has_password_slot(&self) -> bool {
+        !self.vk_wrap_ct.is_empty()
+    }
+
+    /// AAD binding the header's identity fields: magic, versions, vault
+    /// and account ids, storage layout, and creation time. Used by the
+    /// recovery slot, so rotating the password slot doesn't invalidate it.
+    #[must_use]
+    pub fn identity_aad(&self) -> Vec<u8> {
+        const DOMAIN: &[u8] = b"brega-vault-identity-v3";
+        let mut out = Vec::with_capacity(DOMAIN.len() + 80);
+        out.extend_from_slice(DOMAIN);
+        out.extend_from_slice(&self.magic);
+        out.extend_from_slice(&self.format_version.to_le_bytes());
+        out.extend_from_slice(&self.min_compatible_version.to_le_bytes());
+        out.extend_from_slice(self.vault_id.as_bytes());
+        out.extend_from_slice(self.account_id.as_bytes());
+        let layout = self.storage_layout.as_bytes();
+        let layout_len = u16::try_from(layout.len()).unwrap_or(u16::MAX);
+        out.extend_from_slice(&layout_len.to_le_bytes());
+        out.extend_from_slice(layout);
+        out.extend_from_slice(&self.created_at.unix_timestamp().to_le_bytes());
+        let nanos = i32::try_from(self.created_at.nanosecond()).unwrap_or(i32::MAX);
+        out.extend_from_slice(&nanos.to_le_bytes());
+        out
+    }
+
+    /// Build the AAD for the password slot's VK wrap (AES-256-GCM).
     ///
     /// The AAD covers every metadata field that participates in key
     /// derivation. Binding these into the AAD means any tampering of
@@ -106,7 +154,7 @@ impl VaultHeader {
     /// byte fields):
     ///
     /// ```text
-    /// "tock-vault-header-v1"
+    /// "brega-vault-header-v3"
     /// || magic[4]
     /// || format_version u16
     /// || min_compatible_version u16
@@ -122,7 +170,7 @@ impl VaultHeader {
     /// ```
     #[must_use]
     pub fn canonical_aad(&self) -> Vec<u8> {
-        const DOMAIN: &[u8] = b"tock-vault-header-v1";
+        const DOMAIN: &[u8] = b"brega-vault-header-v3";
         let mut out = Vec::with_capacity(DOMAIN.len() + 160);
         out.extend_from_slice(DOMAIN);
         out.extend_from_slice(&self.magic);
@@ -177,6 +225,11 @@ impl VaultHeader {
             .unwrap_or_default();
         m.insert("created_at", ts.into_bytes());
         m.insert("storage_layout", self.storage_layout.as_bytes().to_vec());
+        if let Some(r) = &self.recovery {
+            m.insert("recovery_salt", r.salt.to_vec());
+            m.insert("recovery_nonce", r.nonce.to_vec());
+            m.insert("recovery_ct", r.ct.clone());
+        }
         m
     }
 
@@ -210,10 +263,15 @@ impl VaultHeader {
         }
 
         let magic = arr::<4>(get(m, "magic")?)?;
+        let format_version = u16_le(get(m, "format_version")?)?;
+        if magic == LEGACY_MAGIC {
+            return Err(Error::VaultNeedsReinit {
+                found: format_version,
+            });
+        }
         if magic != MAGIC {
             return Err(Error::InvalidEncoding);
         }
-        let format_version = u16_le(get(m, "format_version")?)?;
         let min_compatible_version = u16_le(get(m, "min_compatible_version")?)?;
         if min_compatible_version > FORMAT_VERSION {
             return Err(Error::UnsupportedVaultVersion {
@@ -221,9 +279,8 @@ impl VaultHeader {
                 supported: FORMAT_VERSION,
             });
         }
-        // Legacy password-only vaults (v1) lack the 2SKD account binding
-        // and cannot be opened — surface a clear re-init error rather
-        // than a confusing missing-field failure.
+        // Older formats are not migrated (ADR-022): surface a clear
+        // re-init error rather than a confusing missing-field failure.
         if format_version < MIN_COMPAT_VERSION {
             return Err(Error::VaultNeedsReinit {
                 found: format_version,
@@ -252,6 +309,19 @@ impl VaultHeader {
         .map_err(|_| Error::InvalidEncoding)?;
         let storage_layout = String::from_utf8(get(m, "storage_layout")?.clone())
             .map_err(|_| Error::InvalidEncoding)?;
+        let recovery = match (
+            m.get("recovery_salt"),
+            m.get("recovery_nonce"),
+            m.get("recovery_ct"),
+        ) {
+            (None, None, None) => None,
+            (Some(salt), Some(nonce), Some(ct)) => Some(RecoveryWrap {
+                salt: arr::<32>(salt)?,
+                nonce: arr::<12>(nonce)?,
+                ct: ct.clone(),
+            }),
+            _ => return Err(Error::InvalidEncoding),
+        };
 
         Ok(Self {
             magic,
@@ -267,6 +337,7 @@ impl VaultHeader {
             vk_wrap_ct,
             created_at,
             storage_layout,
+            recovery,
         })
     }
 
@@ -368,7 +439,12 @@ mod tests {
             vk_wrap_nonce: [5; 12],
             vk_wrap_ct: vec![0xAB; 48],
             created_at: OffsetDateTime::from_unix_timestamp(1_700_000_000).expect("ts"),
-            storage_layout: STORAGE_LAYOUT_V0.to_string(),
+            storage_layout: STORAGE_LAYOUT_V1.to_string(),
+            recovery: Some(RecoveryWrap {
+                salt: [6; 32],
+                nonce: [2; 12],
+                ct: vec![0xCD; 48],
+            }),
         }
     }
 
@@ -468,6 +544,50 @@ mod tests {
         let mut h4 = h;
         h4.storage_layout.push('x');
         assert_ne!(h4.canonical_aad(), sample_header().canonical_aad());
+    }
+
+    #[test]
+    fn identity_aad_ignores_password_slot_but_binds_identity() {
+        let h = sample_header();
+        let mut rotated = h.clone();
+        rotated.kdf_salt[0] ^= 1;
+        rotated.vk_wrap_nonce[0] ^= 1;
+        assert_eq!(h.identity_aad(), rotated.identity_aad());
+        let mut moved = h.clone();
+        moved.vault_id = Uuid::from_bytes([1; 16]);
+        assert_ne!(h.identity_aad(), moved.identity_aad());
+    }
+
+    #[test]
+    fn password_slot_is_optional_and_recovery_slot_round_trips() {
+        let mut h = sample_header();
+        h.vk_wrap_ct.clear();
+        h.recovery = None;
+        assert!(!h.has_password_slot());
+        let parsed = VaultHeader::from_bytes(&h.to_bytes()).expect("parse");
+        assert_eq!(parsed, h);
+
+        let mut partial = into_owned(sample_header().to_meta());
+        partial.remove("recovery_ct");
+        assert!(matches!(
+            VaultHeader::from_meta(&partial),
+            Err(Error::InvalidEncoding)
+        ));
+    }
+
+    #[test]
+    fn pre_v3_vaults_need_reinit() {
+        let mut owned = into_owned(sample_header().to_meta());
+        owned.insert("magic".to_string(), LEGACY_MAGIC.to_vec());
+        owned.insert("format_version".to_string(), 2_u16.to_le_bytes().to_vec());
+        owned.insert(
+            "min_compatible_version".to_string(),
+            2_u16.to_le_bytes().to_vec(),
+        );
+        assert!(matches!(
+            VaultHeader::from_meta(&owned),
+            Err(Error::VaultNeedsReinit { found: 2 })
+        ));
     }
 
     #[test]

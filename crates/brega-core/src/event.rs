@@ -12,7 +12,7 @@
 //! `entity_kind`, `entity_id`, `op`, the encrypted payload triple
 //! (`payload_ct`, `payload_nonce`, `payload_aad`), `created_at`, and
 //! the signer's verifying-key bytes. The canonical serialization is
-//! domain-tagged (`b"tock-event-sig-v1"`), length-prefixed for every
+//! domain-tagged (`b"brega-event-sig-v1"`), length-prefixed for every
 //! byte field, and sorts `vector_clock` entries by `DeviceId` so the
 //! encoding is deterministic.
 //!
@@ -279,7 +279,7 @@ pub struct SignedEvent {
 /// a `u32` length):
 ///
 /// ```text
-/// "tock-event-sig-v1"
+/// "brega-event-sig-v1"
 /// || event.id                       (16 bytes)
 /// || event.device_id                (16 bytes)
 /// || event.lamport                  (u64)
@@ -298,7 +298,7 @@ pub struct SignedEvent {
 /// ```
 #[must_use]
 pub fn canonical_signing_bytes(event: &Event, signer: &VerifyingKey) -> Vec<u8> {
-    const DOMAIN: &[u8] = b"tock-event-sig-v1";
+    const DOMAIN: &[u8] = b"brega-event-sig-v1";
     let mut out = Vec::with_capacity(DOMAIN.len() + 256);
     out.extend_from_slice(DOMAIN);
     out.extend_from_slice(event.id.as_bytes());

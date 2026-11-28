@@ -108,10 +108,10 @@ pub fn hkdf_sha256_32(ikm: &[u8], salt: &[u8], info: &[u8]) -> Result<SecretByte
 // ── Two-secret key derivation (2SKD) ─────────────────────────────────
 
 /// HKDF `info` label for the Secret-Key stream in 2SKD (ADR-011).
-const INFO_2SKD_SECRET_KEY: &[u8] = b"Tock/2skd/v1/secret-key";
+const INFO_2SKD_SECRET_KEY: &[u8] = b"brega/2skd/v1/secret-key";
 
 /// HKDF `info` label for the SRP private-exponent input (ADR-011 §4).
-const INFO_SRP_X: &[u8] = b"Tock/v1/srp-x";
+const INFO_SRP_X: &[u8] = b"brega/v1/srp-x";
 
 /// XOR two 32-byte streams into a fresh [`SecretBytes`].
 ///
@@ -134,7 +134,7 @@ fn xor_combine(a: &SecretBytes<32>, b: &SecretBytes<32>) -> SecretBytes<32> {
 /// ```text
 /// K_pw = Argon2id(password, salt, params)                                  // something you know
 /// K_sk = HKDF-SHA256(ikm = secret_key, salt = account_id ‖ kdf_version,
-///                    info = "Tock/2skd/v1/secret-key")                     // something you have
+///                    info = "brega/2skd/v1/secret-key")                     // something you have
 /// URK  = K_pw XOR K_sk
 /// ```
 ///
@@ -167,7 +167,7 @@ pub fn derive_unlock_root_key(
 /// Derive the SRP private-exponent input from the URK (ADR-011 §4).
 ///
 /// Returns the raw 32-byte HKDF output `HKDF-SHA256(ikm = URK,
-/// salt = salt_srp, info = "Tock/v1/srp-x")`. Reduction `mod N`
+/// salt = salt_srp, info = "brega/v1/srp-x")`. Reduction `mod N`
 /// (RFC 5054) is the responsibility of the SRP layer.
 ///
 /// # Errors

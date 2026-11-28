@@ -332,4 +332,28 @@ final class BregaSwiftTests: XCTestCase {
         XCTAssertEqual(end.timeIntervalSince(start), 167 * 3600, "spring-forward week")
         XCTAssertEqual(week.today, "2026-03-04")
     }
+
+    // MARK: - Vault v3 lifecycle
+
+    func testCreateOpenWithKeyAndRecover() async throws {
+        let path = try makeVaultPath()
+        let created = try await BregaWorkspace.createVault(path: path, deviceLabel: "iPhone")
+        XCTAssertEqual(created.vaultKey.count, 32)
+        XCTAssertEqual(created.recoveryCode.count, 30)
+        try await created.workspace.lock()
+
+        let reopened = try await BregaWorkspace.open(path: path, vaultKey: created.vaultKey)
+        let tasks = try await reopened.listTasks()
+        XCTAssertTrue(tasks.isEmpty)
+        try await reopened.lock()
+
+        let recovered = try await BregaWorkspace.recover(path: path, recoveryCode: created.recoveryCode)
+        XCTAssertEqual(recovered.vaultKey, created.vaultKey)
+
+        do {
+            _ = try await BregaWorkspace.open(path: path, vaultKey: Data(repeating: 7, count: 32))
+            XCTFail("a wrong key must not open the vault")
+        } catch BregaError.InvalidCredentials {
+        }
+    }
 }

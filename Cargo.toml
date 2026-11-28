@@ -81,7 +81,10 @@ uuid = { version = "1", features = ["v4", "v5", "v7", "serde"] }
 time = { version = "0.3", default-features = false, features = ["std", "macros", "formatting", "parsing", "serde"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-rusqlite = { version = "0.43", features = ["bundled", "blob", "uuid", "time"] }
+# SQLCipher (vault format v3, N-02). On Apple targets it uses CommonCrypto;
+# elsewhere brega-storage enables vendored OpenSSL (see its Cargo.toml).
+# Unkeyed databases (e.g. the dormant server's) behave as plain SQLite.
+rusqlite = { version = "0.43", features = ["bundled-sqlcipher", "blob", "uuid", "time"] }
 # Unicode NFKC normalization for server-side identifier canonicalization
 # (issue #199). Already in the tree transitively; MIT/Apache-2.0.
 unicode-normalization = "0.1"

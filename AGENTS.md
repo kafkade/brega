@@ -6,8 +6,8 @@ what an agent needs that isn't obvious from the code.
 ## Current direction (read first)
 
 The first release is an **iPhone + Mac SwiftUI app over the Rust core**, named
-**brega**, syncing through iCloud (CloudKit). On-disk and crypto labels still
-say `tock` until vault format v3 (#233).
+**brega**, syncing through iCloud (CloudKit). Only the dormant `TOCK1:` Setup
+Code prefix and `tock-server.db` filenames keep the old name.
 
 - Release scope and requirement IDs (R-xx, N-xx): [docs/release-v1.md](docs/release-v1.md).
   It wins over every other doc on scope.
@@ -27,7 +27,7 @@ say `tock` until vault format v3 (#233).
 | `crates/brega-core` | Domain model and pure logic (tasks, areas, habits, time, focus, urgency, recurrence, durations, Weekly Review), event and vault types. **No I/O.** |
 | `crates/brega-crypto` | AEAD, KDF, signatures, key types. No I/O. |
 | `crates/brega-parse` | Date parser and filter DSL. |
-| `crates/brega-storage` | SQLite (rusqlite): vault lifecycle, migrations, repositories, event log, sync substrate (`src/sync`), undo, backup. |
+| `crates/brega-storage` | SQLCipher via rusqlite: vault package lifecycle (`vault.rs`), migrations, repositories, event log, sync substrate (`src/sync`), undo, backup. |
 | `crates/brega-sync` | Wire format, conflict engine, pairing, recovery. |
 | `crates/brega-uniffi` | UniFFI facade for Apple (`Workspace` object, records in `types.rs`, `planning.rs`). |
 | `bindings/swift` | `BregaFFI` (generated, gitignored) and `BregaSwift` (hand-written async wrappers + helpers) with XCTest suite. |
@@ -40,7 +40,10 @@ say `tock` until vault format v3 (#233).
    for logic, or platform APIs. Time-zone resolution happens in the platform
    layer and is passed in as instants (see `domain::review::ReviewWeek`).
 2. **Encryption is client-side** (ADR-002). Sync payloads are ciphertext; never
-   add plaintext to wire frames or server storage.
+   add plaintext to wire frames or server storage. A vault is a package
+   (`header` + SQLCipher `vault.db`, format v3, ADR-022); open it only through
+   `vault::open_with`/`create` so the database is keyed. Never write the Vault
+   Key, recovery code, or Secret Key to disk or logs.
 3. **Schema changes are additive numbered migrations** in
    `crates/brega-storage/src/migrations/` registered in `migrations.rs`. Never
    edit an applied migration (checksummed). Ask before changing the vault header
@@ -49,8 +52,10 @@ say `tock` until vault format v3 (#233).
    repositories write SQLite directly; `collect_local_changes` diffs rows against
    a per-entity journal. Mixed versions must keep working (R-13): older devices
    apply known columns and carry unknown ones in the journal; upgrades fill new
-   columns from it. Adding an **entity kind** is not yet safe for older builds
-   (#251). New synced tables go in `sync/registry.rs`.
+   columns from it. Older builds retain events of unknown **entity kinds** and
+   replay them after upgrading (#251); decode with `wire::decode_batch_tolerant`
+   and ingest with `sync::ingest_batch`. New synced tables go in
+   `sync/registry.rs`.
 5. **Timestamps** are written only through `repo::format_timestamp` (fixed-width
    UTC, 9 fractional digits) so text `ORDER BY`/range queries are chronological.
 6. **Concurrent same-field edits are not silently overwritten**: they are
@@ -128,6 +133,10 @@ the repo). Agents may only do phase 1's file edits, uncommitted:
 ## Known gotchas
 
 - `getrandom` needs the `js` feature on `wasm32-unknown-unknown`.
+- SQLCipher uses CommonCrypto on Apple targets; keep `OPENSSL_DIR` unset there.
+  Other targets build vendored OpenSSL (slower first build, needs Perl on
+  Windows). `.cargo/config.toml` pins `IPHONEOS_DEPLOYMENT_TARGET` so the C and
+  Rust iOS builds link.
 - `deny.toml` ignores specific RUSTSEC advisories with reasons; review them
   rather than adding blanket ignores.
 - The release workflow uses `--notes-file` so CHANGELOG text isn't shell-parsed.
