@@ -3,3 +3,10 @@
 [alias]
 # Run xtask without typing `cargo run -p xtask --`.
 xtask = "run --quiet --package xtask --"
+
+[env]
+# One iOS deployment target for Rust and the C code built by build scripts
+# (SQLCipher). Without it, cc targets the SDK version while rustc links for
+# iOS 10 and the link fails (`___chkstk_darwin`). iOS 26 is the v1 floor
+# (docs/release-v1.md). Affects iOS targets only.
+IPHONEOS_DEPLOYMENT_TARGET = "26.0"

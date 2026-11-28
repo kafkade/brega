@@ -159,7 +159,7 @@ mod tests {
             .expect("ckpt");
         v.lock();
 
-        let raw = std::fs::read(&path).expect("read");
+        let raw = std::fs::read(path.join(vault::DATABASE_FILE)).expect("read");
         assert!(
             !raw.windows(marker.len()).any(|w| w == marker),
             "plaintext marker found in raw vault bytes"

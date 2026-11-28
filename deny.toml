@@ -85,7 +85,12 @@ allow = [
     "AGPL-3.0-only",
 ]
 confidence-threshold = 0.9
-exceptions = []
+exceptions = [
+    # SQLCipher (vault format v3): "blessing" is SQLite's public-domain
+    # dedication and "WTFPL" covers the bundled libtomcrypt. Both are
+    # permissive; allowed for this crate only.
+    { crate = "sqlcipher-src", allow = ["blessing", "WTFPL"] },
+]
 
 [bans]
 multiple-versions = "warn"

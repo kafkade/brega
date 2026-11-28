@@ -1,0 +1,145 @@
+# ADR-022: Vault format v3 — SQLCipher package, key slots, iCloud Keychain key model
+
+**Status:** Accepted
+**Date:** 2026-11-28
+
+> Implements [ADR-021](ADR-021-iphone-mac-first-product-direction.md) D-01
+> (brega labels) and D-14 (SQLCipher), and requirements N-02 and N-03 in
+> [release-v1.md](../release-v1.md). Amends
+> [ADR-013](ADR-013-vault-format-versioning-policy.md) (no v2 → v3 migration).
+> Issue #233.
+
+## Context
+
+Format v2 kept the whole vault in one plain SQLite file. Only event payloads
+and device signing keys were AEAD-encrypted; the domain tables were plaintext
+on disk (see ADR-014's correction). The header, including the password-wrapped
+Vault Key (VK), lived in a `vault_meta` table inside that file. Key labels
+(HKDF `info`, AAD tags, magics) still said `tock`.
+
+The v1 app (ADR-021) uses "Model A": VK lives in the iCloud Keychain and a
+recovery kit can recover it on a new device. It has no password. The dormant
+CLI still unlocks with password + Secret Key (ADR-011) and must keep working.
+
+Encrypting the whole database with SQLCipher means the file can't be read
+before unlock, so the header (needed to recover VK) must move out of it.
+
+## Decision
+
+### 1. Package layout
+
+A vault is a directory `*.bregavault/` holding:
+
+- `header` — the non-secret `VaultHeader` (`VaultHeader::to_bytes`), written
+  atomically (temp file, fsync, rename).
+- `vault.db` — a SQLCipher 4 database. The key is raw (no SQLCipher PBKDF2):
+  `HKDF-SHA256(VK, salt = vault_id, info = "brega/v3/sqlcipher")`.
+
+The package is one unit to copy, back up, or sync. Event payloads keep their
+per-item AEAD for sync (ADR-002); SQLCipher adds encryption of every page,
+including domain tables, the undo log, and journals.
+
+### 2. Header and key slots
+
+Magic `BRGA`, `format_version = 3`, `min_compatible_version = 3`,
+`storage_layout = "package-sqlcipher4-v1"`. VK is wrapped in up to two slots:
+
+| Slot | Wrapping key | AAD | Used by |
+| --- | --- | --- | --- |
+| Recovery | `HKDF(code, salt = random 32 B, "brega/v3/recovery-wrap")` | identity fields + salt | App vaults |
+| Password | MEK from password + Secret Key (2SKD, ADR-011) | identity + KDF fields | Dormant CLI vaults |
+
+The identity AAD binds magic, versions, vault and account ids, storage layout,
+and creation time, so rotating the password slot leaves the recovery slot
+valid. An absent password slot is an empty `vk_wrap_ct`. Everyday app unlock
+uses VK directly and needs no slot; a wrong key fails when SQLCipher can't read
+the database. Every failure (wrong secret, missing slot, tampered slot) is the
+same `InvalidVaultOrCredentials`.
+
+### 3. Recovery code
+
+128 bits from the CSPRNG, shown once as 26 Crockford Base32 characters in five
+groups (`XXXXX-XXXXX-XXXXX-XXXXX-XXXXXX`). Parsing accepts any case, optional
+separators, and `O→0`, `I/L→1`, and rejects non-zero padding bits. 128 bits
+keeps offline guessing against a stolen header infeasible while halving the
+characters a user types compared with the previous 256-bit design. Resetting the
+code replaces the slot; the old code stops working.
+
+### 4. iCloud Keychain key model (app, Model A)
+
+The app stores VK twice:
+
+- a **synchronizable** generic-password item (`kSecAttrSynchronizable`,
+  `kSecAttrAccessibleAfterFirstUnlock`) that bootstraps the second device;
+- a **device-only** item protected by `SecAccessControl` with
+  `.biometryCurrentSet` (`…ThisDeviceOnly`), read for everyday unlock.
+
+Synced items can't carry a biometric access control, so this split keeps Face
+ID / Touch ID enforced by the Secure Enclave rather than by app code. The
+Keychain code is Swift (#235); Rust receives VK through
+`open_vault_with_key`.
+
+### 5. File protection
+
+On iOS the package uses `NSFileProtectionCompleteUntilFirstUserAuthentication`.
+`Complete` would make the database unreadable whenever the phone is locked, so a
+focus session ending in the background couldn't record its time. SQLCipher still
+protects the data at rest. macOS has no per-file protection classes.
+
+### 6. Labels
+
+Every HKDF `info`, AAD tag, signature domain, and magic moves from `tock` to
+`brega` (event signatures, item keys, event-log AAD, local device key, backup
+`BREGABKP`, sync batch `brega-sync-1`, pairing, 2SKD, SRP). Two `tock` strings
+stay while their code is dormant: the `TOCK1:` Setup Code prefix and the
+server's `tock-server.db` filenames (#226).
+
+### 7. Older vaults
+
+No migration. A v3 build refuses v2 (and v1) vaults with `VaultNeedsReinit`,
+including a single-file vault found at the package path. The upgrade path is
+export with the old build, re-initialize, import. This amends ADR-013 §2's
+promise of automatic migration: that promise was made for a 1.0 CLI release that
+never shipped (ADR-021), and the only v2 vaults are dogfood CLI vaults.
+
+### 8. Build
+
+`rusqlite` uses `bundled-sqlcipher`. On Apple targets SQLCipher uses
+CommonCrypto (no OpenSSL; `OPENSSL_DIR` must stay unset). Other targets enable
+vendored OpenSSL. `.cargo/config.toml` sets `IPHONEOS_DEPLOYMENT_TARGET = 26.0`
+so C and Rust code agree on the iOS target.
+
+## Consequences
+
+**Positive:**
+
+- No domain plaintext or key material in the vault, its journals, or backups
+  (tested by scanning every file).
+- One format for the app and the dormant CLI; the password slot stays
+  available for non-Apple clients later.
+- Schema additions keep applying on open with no user action (N-03).
+- The recovery slot survives password rotation and travels inside backups, so
+  a backup restores on a new device with the recovery code alone.
+
+**Negative:**
+
+- Existing v2 vaults must be exported and re-imported.
+- Vendored OpenSSL lengthens Linux and Windows builds.
+- Apple ID security is in the trust chain for the synced Keychain item
+  (accepted in ADR-021).
+- A wrong Vault Key is detected only when SQLCipher fails to read, not by a
+  header check.
+- Restore holds an exclusive SQLite lock on the target from its rollback check
+  through the swap and refuses while another connection is writing. A
+  connection that was open but idle keeps reading the old database until it
+  reopens, so callers must close the vault before restoring.
+- The database key is passed as `PRAGMA key` (the workspace forbids `unsafe`,
+  ruling out `sqlite3_key`), so SQLite briefly holds the hex key in statement
+  memory it frees without zeroing. The key is live in SQLCipher's memory while
+  the vault is open anyway; brega's own buffer is zeroized.
+
+**Neutral:**
+
+- `kdf_version` re-wraps (ADR-013) still apply to the password slot.
+- Server-side code still validates uploaded headers with
+  `VaultHeader::from_bytes`; v2 headers are now rejected there too.

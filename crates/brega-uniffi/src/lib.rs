@@ -27,6 +27,7 @@
 mod account;
 mod convert;
 mod error;
+mod lifecycle;
 mod planning;
 mod types;
 mod workspace;
@@ -36,6 +37,9 @@ pub use account::{
     account_signup_bundle, emergency_kit_text, parse_setup_code,
 };
 pub use error::BregaError;
+pub use lifecycle::{
+    BregaVaultCreated, BregaVaultRecovered, create_vault, open_vault_with_key, recover_vault,
+};
 pub use planning::{
     BregaAreaReview, BregaReviewWeek, BregaWeeklyReview, format_duration_minutes,
     parse_duration_minutes,
@@ -494,6 +498,45 @@ mod tests {
                 now: fmt(now),
             }),
             Err(BregaError::InvalidInput { .. })
+        ));
+    }
+
+    #[test]
+    fn app_vault_lifecycle_key_recovery_and_reset() {
+        let dir = tempdir().expect("tempdir");
+        let path = dir
+            .path()
+            .join("app.bregavault")
+            .to_string_lossy()
+            .to_string();
+        let created = create_vault(path.clone(), Some("iPhone".into())).expect("create");
+        assert_eq!(created.vault_key.len(), 32);
+        assert_eq!(created.recovery_code.len(), 30);
+        created.workspace.lock().expect("lock");
+
+        let ws = open_vault_with_key(path.clone(), created.vault_key.clone()).expect("open");
+        assert!(ws.list_tasks().expect("list").is_empty());
+        let new_code = ws.reset_recovery_code().expect("reset");
+        ws.lock().expect("lock");
+
+        assert!(matches!(
+            recover_vault(path.clone(), created.recovery_code.clone()),
+            Err(BregaError::InvalidCredentials)
+        ));
+        let recovered = recover_vault(path.clone(), new_code.to_lowercase()).expect("recover");
+        assert_eq!(recovered.vault_key, created.vault_key);
+
+        assert!(matches!(
+            open_vault_with_key(path.clone(), vec![0; 31]),
+            Err(BregaError::InvalidInput { .. })
+        ));
+        assert!(matches!(
+            open_vault_with_key(path, vec![7; 32]),
+            Err(BregaError::InvalidCredentials)
+        ));
+        assert!(matches!(
+            recover_vault("/nonexistent/x.bregavault".into(), new_code),
+            Err(BregaError::VaultNotFound)
         ));
     }
 }

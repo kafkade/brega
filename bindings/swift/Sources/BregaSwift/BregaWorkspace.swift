@@ -155,12 +155,57 @@ public final class BregaWorkspace: @unchecked Sendable {
         return BregaWorkspace(handle: handle, path: path)
     }
 
+    /// Create a new vault package at `path` the app way: a fresh Vault Key
+    /// and recovery code, no password.
+    ///
+    /// - Returns: The open workspace, the 32-byte Vault Key to store in the
+    ///   Keychain, and the recovery code to show the user exactly once.
+    public static func createVault(
+        path: String,
+        deviceLabel: String? = nil
+    ) async throws -> (workspace: BregaWorkspace, vaultKey: Data, recoveryCode: String) {
+        let result = try await performStatic {
+            try BregaFFI.createVault(path: path, deviceLabel: deviceLabel)
+        }
+        return (
+            BregaWorkspace(handle: result.workspace, path: path),
+            result.vaultKey,
+            result.recoveryCode
+        )
+    }
+
+    /// Open the vault at `path` with its Vault Key (read from the Keychain).
+    public static func open(path: String, vaultKey: Data) async throws -> BregaWorkspace {
+        let handle = try await performStatic {
+            try BregaFFI.openVaultWithKey(path: path, vaultKey: vaultKey)
+        }
+        return BregaWorkspace(handle: handle, path: path)
+    }
+
+    /// Open the vault at `path` with its recovery code (e.g. on a new
+    /// device), returning the Vault Key to store in this device's Keychain.
+    public static func recover(
+        path: String,
+        recoveryCode: String
+    ) async throws -> (workspace: BregaWorkspace, vaultKey: Data) {
+        let result = try await performStatic {
+            try BregaFFI.recoverVault(path: path, recoveryCode: recoveryCode)
+        }
+        return (BregaWorkspace(handle: result.workspace, path: path), result.vaultKey)
+    }
+
     /// Start the accepter side of a device-pairing handshake.
     public static func beginPairingAccept() async throws -> BregaPairingAcceptSession {
         let handle = try await performStatic {
             try BregaFFI.beginPairingAccept()
         }
         return BregaPairingAcceptSession(handle: handle)
+    }
+
+    /// Replace the recovery code; the old one stops working. Show the
+    /// returned code to the user once.
+    public func resetRecoveryCode() async throws -> String {
+        try await perform { try $0.resetRecoveryCode() }
     }
 
     /// Lock the workspace, zeroing key material.

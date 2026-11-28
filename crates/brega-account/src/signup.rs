@@ -24,7 +24,7 @@ pub const SRP_GROUP: &str = "RFC5054-4096-SHA256";
 /// from the web match native ones.
 fn fresh_header() -> Result<VaultHeader, AccountError> {
     use brega_core::vault::Argon2HeaderParams;
-    use brega_core::vault::header::{FORMAT_VERSION, MAGIC, MIN_COMPAT_VERSION, STORAGE_LAYOUT_V0};
+    use brega_core::vault::header::{FORMAT_VERSION, MAGIC, MIN_COMPAT_VERSION, STORAGE_LAYOUT_V1};
     let mut kdf_salt = [0u8; 16];
     let mut hkdf_salt = [0u8; 32];
     fill_random(&mut kdf_salt)?;
@@ -49,7 +49,8 @@ fn fresh_header() -> Result<VaultHeader, AccountError> {
         vk_wrap_nonce: [0; 12],
         vk_wrap_ct: Vec::new(),
         created_at: time::OffsetDateTime::UNIX_EPOCH,
-        storage_layout: STORAGE_LAYOUT_V0.to_string(),
+        storage_layout: STORAGE_LAYOUT_V1.to_string(),
+        recovery: None,
     })
 }
 
@@ -282,7 +283,7 @@ mod tests {
     #[test]
     fn adopt_derive_preserves_ids_and_leaks_no_secrets() {
         use brega_core::vault::header::{
-            FORMAT_VERSION, MAGIC, MIN_COMPAT_VERSION, STORAGE_LAYOUT_V0,
+            FORMAT_VERSION, MAGIC, MIN_COMPAT_VERSION, STORAGE_LAYOUT_V1,
         };
         use brega_core::vault::{Argon2HeaderParams, VaultHeader};
         use brega_crypto::SecretKey;
@@ -307,7 +308,8 @@ mod tests {
             vk_wrap_nonce: [3u8; 12],
             vk_wrap_ct: vec![0xAB; 60],
             created_at: time::OffsetDateTime::UNIX_EPOCH,
-            storage_layout: STORAGE_LAYOUT_V0.to_string(),
+            storage_layout: STORAGE_LAYOUT_V1.to_string(),
+            recovery: None,
         };
 
         let secret_key = SecretKey::generate().expect("sk");

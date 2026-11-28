@@ -26,6 +26,7 @@ This directory contains Architecture Decision Records for the Brega project. Eac
 | [ADR-019](ADR-019-server-retained-snapshots-and-pitr.md) | Server data portability & retained snapshots (export, import, PITR deferral) | Accepted |
 | [ADR-020](ADR-020-external-calendar-busy-time.md) | Read-only busy/free time from external calendars | Accepted |
 | [ADR-021](ADR-021-iphone-mac-first-product-direction.md) | iPhone + Mac first product direction (v1 re-baseline) | Accepted (supersedes ADR-014; amends ADR-003 conflict handling) |
+| [ADR-022](ADR-022-vault-format-v3.md) | Vault format v3 — SQLCipher package, key slots, iCloud Keychain key model | Accepted (amends ADR-013) |
 
 ## Categories
 

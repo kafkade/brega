@@ -6,7 +6,7 @@
 //! ## Append flow
 //!
 //! 1. Caller provides the plaintext payload and the event metadata.
-//! 2. Derive per-entity item key `IK = HKDF(VK, info="tock/v1/item/" || kind || entity_id)`.
+//! 2. Derive per-entity item key `IK = HKDF(VK, info="brega/v1/item/" || kind || entity_id)`.
 //! 3. Encrypt payload with AES-256-GCM under `IK`; AAD = canonical
 //!    binding tuple of `entity_kind`, `entity_id`, `op`, `lamport`, `device_id`.
 //! 4. Sign the full event (including ciphertext, nonce, AAD, vector
@@ -261,7 +261,7 @@ fn build_aad(
     device: DeviceId,
 ) -> Vec<u8> {
     let mut out = Vec::with_capacity(64);
-    out.extend_from_slice(b"tock|v1|");
+    out.extend_from_slice(b"brega|v1|");
     out.extend_from_slice(kind.as_str().as_bytes());
     out.push(b'|');
     out.extend_from_slice(entity_id.as_bytes());

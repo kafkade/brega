@@ -39,7 +39,7 @@ pub enum Error {
     /// password-only) and cannot be opened by this build. Pre-1.0 vaults
     /// have no automatic migration path and must be re-initialized.
     #[error(
-        "vault uses the legacy password-only format (v{found}); re-initialize it (no automatic migration before 1.0)"
+        "vault uses an older format (v{found}) that this build does not open; export it with the build that created it, then re-initialize and import"
     )]
     VaultNeedsReinit {
         /// The legacy `format_version` found in the file.

@@ -55,8 +55,9 @@ Assess whether brega delivers the guarantees it markets:
 - Per-item envelope encryption; per-item IK derivation; nonce generation
   (uniqueness, CSPRNG source; `getrandom` on wasm32).
 - **AAD / domain separation:** correctness and completeness of the AAD binding
-  `"tock|v1|" || entity_kind || "|" || entity_id || "|" || op || "|" || lamport || "|" || device_id`;
-  domain tags (`tock-vault-wrap-v1`, `tock-item-wrap-v1`, `tock-recovery-wrap-v1`).
+  `"brega|v1|" || entity_kind || "|" || entity_id || "|" || op || "|" || lamport || "|" || device_id`;
+  domain tags (`brega-vault-header-v3`, `brega-vault-identity-v3`, `brega/v3/recovery-wrap`;
+  vault format v3, ADR-022).
 - **Size-bucket padding** — does bucketing (512B/2KB/8KB/32KB and the
   power-of-two scheme in ADR-002) actually bound metadata leakage as claimed.
 - At-rest model: app-layer AEAD over a plain SQLite file; verify the documented

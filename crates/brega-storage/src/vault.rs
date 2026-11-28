@@ -1,34 +1,35 @@
-//! On-disk vault: open / init / lock / status.
+//! On-disk vault: create / open / lock / status (format v3, ADR-022).
 //!
 //! ## Layout
 //!
-//! A vault is a single `SQLite` file. The vault header lives in the
-//! `vault_meta` table (one row per metadata field, key/blob pairs).
-//! Sensitive data — currently event payloads — is encrypted at the
-//! application layer with `brega-crypto`. `SQLCipher` integration is a
-//! follow-up; the `storage_layout` header field marks this build's
-//! format so a future migration can detect and upgrade it.
+//! A vault is a **package directory** (`*.bregavault/`) holding:
 //!
-//! ## Threat model in this build
+//! - `header` — the non-secret [`VaultHeader`] ([`VaultHeader::to_bytes`]),
+//!   readable before unlock: ids, versions, and the key slots that wrap the
+//!   Vault Key (VK).
+//! - `vault.db` — a `SQLCipher` 4 database keyed with
+//!   `HKDF(VK, salt = vault_id, "brega/v3/sqlcipher")` (raw key, no PBKDF2).
+//!   Every page, including domain tables, is encrypted. Event payloads are
+//!   additionally AEAD-encrypted per item for sync.
 //!
-//! - **In motion / in event log**: every event payload is AEAD-encrypted
-//!   under a key derived from the Vault Key.
-//! - **At rest (rest of the database)**: NOT encrypted on disk. A
-//!   stolen `.db` file leaks schema-version metadata and the encrypted
-//!   event payloads (which are confidential by themselves) but does
-//!   not expose the Vault Key without the password (it is stored
-//!   wrapped under MEK).
-//! - When `SQLCipher` integration lands, the whole database page is
-//!   keyed by VK and at-rest exposure drops to header metadata only.
+//! ## Unlocking
+//!
+//! [`open_with`] accepts any [`Unlock`]: the Vault Key itself (the app reads
+//! it from the Keychain), the recovery code, or password + Secret Key (the
+//! dormant CLI). A wrong secret, a tampered header slot, or a wrong key for
+//! the database all fail as [`Error::InvalidVaultOrCredentials`].
+//!
+//! Pre-v3 vaults (a single `SQLite` file) are refused with
+//! [`Error::VaultNeedsReinit`].
 
-use std::collections::BTreeMap;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use brega_core::Error as CoreError;
 use brega_core::vault::header::{
-    Argon2HeaderParams, FORMAT_VERSION, MAGIC, MIN_COMPAT_VERSION, STORAGE_LAYOUT_V0,
+    Argon2HeaderParams, FORMAT_VERSION, MAGIC, MIN_COMPAT_VERSION, STORAGE_LAYOUT_V1,
 };
-use brega_core::vault::{KeyHierarchy, VaultHeader, VaultKey, generate_vault_key};
+use brega_core::vault::{KeyHierarchy, RecoveryCode, VaultHeader, VaultKey, generate_vault_key};
 use brega_crypto::SecretKey;
 use brega_crypto::signature::{SigningKey, VerifyingKey};
 use rusqlite::{Connection, OpenFlags, params};
@@ -40,6 +41,57 @@ use zeroize::Zeroizing;
 use crate::Error;
 use crate::migrations;
 
+/// Header file name inside the vault package.
+pub const HEADER_FILE: &str = "header";
+/// Database file name inside the vault package.
+pub const DATABASE_FILE: &str = "vault.db";
+
+/// A secret that unlocks a vault.
+pub enum Unlock<'a> {
+    /// The Vault Key itself (e.g. from the Keychain).
+    Key(VaultKey),
+    /// The recovery code (recovery slot).
+    Recovery(&'a RecoveryCode),
+    /// Password + account Secret Key (password slot, 2SKD).
+    Password {
+        /// Account password.
+        password: &'a [u8],
+        /// Account Secret Key.
+        secret_key: &'a SecretKey,
+    },
+}
+
+impl Unlock<'_> {
+    /// Recover VK from `header` with this secret.
+    pub(crate) fn vault_key(self, header: &VaultHeader) -> Result<VaultKey, Error> {
+        match self {
+            Self::Key(vk) => Ok(vk),
+            Self::Recovery(code) => code
+                .unwrap(header)
+                .map_err(|_| Error::InvalidVaultOrCredentials),
+            Self::Password {
+                password,
+                secret_key,
+            } => unwrap_with_password(header, password, secret_key),
+        }
+    }
+}
+
+fn unwrap_with_password(
+    header: &VaultHeader,
+    password: &[u8],
+    secret_key: &SecretKey,
+) -> Result<VaultKey, Error> {
+    if !header.has_password_slot() {
+        return Err(Error::InvalidVaultOrCredentials);
+    }
+    let urk = KeyHierarchy::derive_unlock_root_key(password, secret_key, header)
+        .map_err(|_| Error::InvalidVaultOrCredentials)?;
+    let mek =
+        KeyHierarchy::derive_mek(&urk, header).map_err(|_| Error::InvalidVaultOrCredentials)?;
+    KeyHierarchy::unwrap_vk(&mek, header).map_err(|_| Error::InvalidVaultOrCredentials)
+}
+
 /// Status of a vault on disk, readable without unwrapping VK.
 #[derive(Clone, Debug)]
 pub struct VaultStatus {
@@ -49,12 +101,14 @@ pub struct VaultStatus {
     pub format_version: u16,
     /// Lowest brega version that can open this vault.
     pub min_compatible_version: u16,
-    /// Storage layout identifier (see `brega_core::vault::header::STORAGE_LAYOUT_V0`).
+    /// Storage layout identifier (see `brega_core::vault::header::STORAGE_LAYOUT_V1`).
     pub storage_layout: String,
     /// When the vault was created.
     pub created_at: OffsetDateTime,
-    /// Schema version (from `PRAGMA user_version`).
-    pub schema_version: u32,
+    /// Whether the password + Secret Key slot is present.
+    pub has_password_slot: bool,
+    /// Whether the recovery slot is present.
+    pub has_recovery_slot: bool,
 }
 
 /// Per-device local key material kept inside the vault.
@@ -174,6 +228,21 @@ impl OpenVault {
         drop(self);
     }
 
+    /// Generate a new recovery code and store its wrap of VK in the header,
+    /// replacing any previous recovery slot (the old code stops working).
+    ///
+    /// # Errors
+    /// [`Error::Crypto`] on RNG/AEAD failure, [`Error::Io`] if the header
+    /// cannot be written.
+    pub fn set_recovery_code(&mut self) -> Result<RecoveryCode, Error> {
+        let code = RecoveryCode::generate().map_err(map_core_err)?;
+        let mut header = self.header.clone();
+        header.recovery = Some(code.wrap(&self.vk, &header).map_err(map_core_err)?);
+        write_header(&self.path, &header)?;
+        self.header = header;
+        Ok(code)
+    }
+
     /// Mint a brand-new local device identity on this already-open vault:
     /// a fresh random `device_id` and Ed25519 signing key, persisted and
     /// registered in the device table, replacing the in-memory device.
@@ -210,56 +279,77 @@ impl OpenVault {
     }
 }
 
-/// Open an existing vault file with the given password and account
-/// [`SecretKey`].
-///
-/// Both secrets are required: the vault is rooted in the two-secret
-/// Unlock Root Key (2SKD), so a wrong password **or** a wrong Secret Key
-/// fails identically with [`Error::InvalidVaultOrCredentials`].
+/// Open an existing vault with password + account [`SecretKey`] (the
+/// password slot). See [`open_with`].
 ///
 /// # Errors
-/// - [`Error::NotFound`] if the file does not exist.
-/// - [`Error::InvalidVaultOrCredentials`] for a wrong password, wrong
-///   Secret Key, tampered header, or malformed metadata.
+/// As [`open_with`].
+pub fn open(path: &Path, password: &[u8], secret_key: &SecretKey) -> Result<OpenVault, Error> {
+    open_with(
+        path,
+        Unlock::Password {
+            password,
+            secret_key,
+        },
+    )
+}
+
+/// Open an existing vault package with any [`Unlock`] secret. Applies
+/// pending schema migrations.
+///
+/// # Errors
+/// - [`Error::NotFound`] if the package does not exist.
+/// - [`Error::VaultNeedsReinit`] for a pre-v3 vault.
+/// - [`Error::InvalidVaultOrCredentials`] for a wrong secret, a missing
+///   slot, or a tampered header.
 /// - [`Error::Sqlite`] / [`Error::MigrationChecksumMismatch`] on
 ///   schema-runtime failures.
-#[allow(clippy::cognitive_complexity)]
-pub fn open(path: &Path, password: &[u8], secret_key: &SecretKey) -> Result<OpenVault, Error> {
+pub fn open_with(path: &Path, unlock: Unlock<'_>) -> Result<OpenVault, Error> {
     let _span = tracing::info_span!("vault::open", path = %path.display()).entered();
-    if !path.exists() {
-        tracing::warn!("vault file does not exist");
-        return Err(Error::NotFound);
-    }
-    let mut conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-    migrations::migrate(&mut conn)?;
-    let meta = load_meta(&conn)?;
-    let header = VaultHeader::from_meta(&meta).map_err(map_core_err)?;
-    tracing::debug!(vault_id = %header.vault_id, format_version = header.format_version, "header parsed");
-    let urk = KeyHierarchy::derive_unlock_root_key(password, secret_key, &header)
-        .map_err(|_| Error::InvalidVaultOrCredentials)?;
-    let mek =
-        KeyHierarchy::derive_mek(&urk, &header).map_err(|_| Error::InvalidVaultOrCredentials)?;
-    let vk =
-        KeyHierarchy::unwrap_vk(&mek, &header).map_err(|_| Error::InvalidVaultOrCredentials)?;
-    tracing::debug!("vault key unwrapped successfully");
+    let header = read_header(path)?;
+    let vk = unlock.vault_key(&header)?;
+    let conn = open_database(path, &vk, &header.vault_id, false)?;
     let device = load_local_device(&conn, &vk)?;
     tracing::info!(vault_id = %header.vault_id, "vault opened");
-
-    Ok(OpenVault {
+    let vault = OpenVault {
         conn,
         vk,
         header,
         device,
         path: path.to_path_buf(),
-    })
+    };
+    // Apply events an older build set aside, now that this build may know
+    // their kind (#251). Never blocks unlocking.
+    if let Err(e) = crate::sync::replay_retained(&vault) {
+        tracing::warn!(error = %e, "replaying retained events failed");
+    }
+    Ok(vault)
 }
 
-/// Initialize a fresh vault at `path` (must not exist) with `password`.
+/// Create a new vault the app way (ADR-022): a fresh random Vault Key, a
+/// recovery slot, and no password slot.
 ///
-/// Generates a fresh account [`SecretKey`] and `account_id`, the vault
-/// id, KDF salts, vault key, a per-device random `device_id`, and an
-/// Ed25519 signing key; writes them all into the new `SQLite` file;
-/// registers the device. The Secret Key is **returned to the caller**
+/// Returns the open vault and the recovery code, which is shown to the user
+/// once and never stored. The caller stores [`OpenVault::vault_key`] (e.g.
+/// in the Keychain) for everyday unlock.
+///
+/// # Errors
+/// - [`Error::Io`] if `path` already exists.
+/// - [`Error::Sqlite`] / [`Error::Crypto`] on the usual failure modes.
+pub fn create(path: &Path, label: Option<&str>) -> Result<(OpenVault, RecoveryCode), Error> {
+    let vk = generate_vault_key().map_err(map_core_err)?;
+    let code = RecoveryCode::generate().map_err(map_core_err)?;
+    let mut header = new_header(Uuid::now_v7(), Uuid::now_v7())?;
+    header.recovery = Some(code.wrap(&vk, &header).map_err(map_core_err)?);
+    let vault = create_package(path, header, vk, label)?;
+    Ok((vault, code))
+}
+
+/// Initialize a fresh vault at `path` (must not exist) with `password`
+/// (the dormant CLI's password slot; no recovery slot).
+///
+/// Generates a fresh account [`SecretKey`] and `account_id`, the vault id,
+/// KDF salts, and Vault Key. The Secret Key is **returned to the caller**
 /// (to surface in the Emergency Kit) and is **never persisted**.
 ///
 /// # Errors
@@ -267,13 +357,12 @@ pub fn open(path: &Path, password: &[u8], secret_key: &SecretKey) -> Result<Open
 /// - [`Error::Sqlite`] / [`Error::Crypto`] on the usual failure modes.
 pub fn init(path: &Path, password: &[u8]) -> Result<(OpenVault, SecretKey), Error> {
     let secret_key = SecretKey::generate().map_err(map_crypto_err)?;
-    let account_id = Uuid::now_v7();
     let vk = generate_vault_key().map_err(map_core_err)?;
     let vault = init_with_key(
         path,
         password,
         &secret_key,
-        account_id,
+        Uuid::now_v7(),
         Uuid::now_v7(),
         vk,
         Some("local"),
@@ -282,17 +371,13 @@ pub fn init(path: &Path, password: &[u8]) -> Result<(OpenVault, SecretKey), Erro
 }
 
 /// Initialize a fresh vault at `path` (must not exist) that adopts an
-/// **existing** vault id and Vault Key.
+/// **existing** vault id and Vault Key, wrapped in a password slot.
 ///
 /// This is the storage primitive behind device onboarding: a new device
 /// recovers the Vault Key over the pairing channel, then materializes a
-/// local vault file that decrypts the same event payloads and syncs
-/// against the same server bucket (which is keyed by `vault_id`). The
-/// new device gets its own random `device_id` and Ed25519 signing key,
-/// and wraps the shared VK under its own two-secret Unlock Root Key
-/// (derived from `password` + `secret_key`, bound to `account_id`).
-///
-/// The Secret Key is **never persisted**.
+/// local vault that decrypts the same event payloads and syncs against the
+/// same server bucket (keyed by `vault_id`). The new device gets its own
+/// `device_id` and signing key. The Secret Key is **never persisted**.
 ///
 /// # Errors
 /// - [`Error::Io`] if `path` already exists.
@@ -306,81 +391,26 @@ pub fn init_with_key(
     vk: VaultKey,
     label: Option<&str>,
 ) -> Result<OpenVault, Error> {
-    let _span = tracing::info_span!("vault::init_with_key", path = %path.display()).entered();
-    if path.exists() {
-        return Err(Error::Io(std::io::Error::new(
-            std::io::ErrorKind::AlreadyExists,
-            "vault file already exists",
-        )));
-    }
-    let mut conn = Connection::open(path)?;
-    migrations::migrate(&mut conn)?;
-    tracing::debug!("migrations applied");
-
-    // Build header with random salts, wrap the supplied VK.
-    let mut kdf_salt = [0_u8; 16];
-    let mut hkdf_salt = [0_u8; 32];
-    brega_crypto::random::fill_random(&mut kdf_salt)?;
-    brega_crypto::random::fill_random(&mut hkdf_salt)?;
-    let header_skel = VaultHeader {
-        magic: MAGIC,
-        format_version: FORMAT_VERSION,
-        min_compatible_version: MIN_COMPAT_VERSION,
-        vault_id,
-        account_id,
-        kdf_version: VAULT_INIT_KDF_VERSION,
-        kdf_salt,
-        hkdf_salt,
-        argon2: VAULT_INIT_ARGON2,
-        vk_wrap_nonce: [0; 12],
-        vk_wrap_ct: Vec::new(),
-        created_at: OffsetDateTime::now_utc(),
-        storage_layout: STORAGE_LAYOUT_V0.to_string(),
-    };
-
-    let urk = KeyHierarchy::derive_unlock_root_key(password, secret_key, &header_skel)
-        .map_err(map_core_err)?;
-    let mek = KeyHierarchy::derive_mek(&urk, &header_skel).map_err(map_core_err)?;
-    let (nonce, ct) = KeyHierarchy::wrap_vk(&mek, &vk, &header_skel).map_err(map_core_err)?;
-
+    let skel = new_header(vault_id, account_id)?;
+    let urk =
+        KeyHierarchy::derive_unlock_root_key(password, secret_key, &skel).map_err(map_core_err)?;
+    let mek = KeyHierarchy::derive_mek(&urk, &skel).map_err(map_core_err)?;
+    let (nonce, ct) = KeyHierarchy::wrap_vk(&mek, &vk, &skel).map_err(map_core_err)?;
     let header = VaultHeader {
         vk_wrap_nonce: *nonce.as_bytes(),
         vk_wrap_ct: ct,
-        ..header_skel
+        ..skel
     };
-    save_meta(&conn, &header.to_meta())?;
-
-    // Generate local device + signing key, register both.
-    let mut device_id = [0_u8; 16];
-    brega_crypto::random::fill_random(&mut device_id)?;
-    let signing_key = SigningKey::try_generate().map_err(map_crypto_err)?;
-    let verifying = signing_key.verifying_key();
-    save_local_device(&conn, &vk, &device_id, &signing_key)?;
-    register_device(&conn, &device_id, &verifying, label)?;
-    tracing::info!(vault_id = %header.vault_id, "vault initialized");
-
-    Ok(OpenVault {
-        conn,
-        vk,
-        header,
-        device: LocalDevice {
-            device_id,
-            signing_key,
-        },
-        path: path.to_path_buf(),
-    })
+    create_package(path, header, vk, label)
 }
 
 /// Materialize a local vault at `path` (must not exist) from a **remote vault
 /// header** plus the account `password` + `secret_key`.
 ///
-/// This is the storage primitive behind 1Password-style new-device login
-/// (issue #129): the device fetches the non-secret header from the sync server
-/// after SRP authentication and re-creates a local vault that decrypts the same
-/// event payloads. The supplied header is adopted verbatim (same KDF salts and
-/// MEK-wrapped Vault Key), so deriving the Unlock Root Key from the user's two
-/// secrets unwraps the *same* Vault Key the account was created with. The new
-/// device gets its own random `device_id` and Ed25519 signing key.
+/// This is the storage primitive behind new-device login (issue #129): the
+/// device fetches the non-secret header from the sync server after SRP
+/// authentication. The header is adopted verbatim, so the user's two secrets
+/// unwrap the *same* Vault Key the account was created with.
 ///
 /// # Errors
 /// - [`Error::Io`] if `path` already exists.
@@ -394,96 +424,218 @@ pub fn init_from_header(
     header: &VaultHeader,
     label: Option<&str>,
 ) -> Result<OpenVault, Error> {
-    let _span = tracing::info_span!("vault::init_from_header", path = %path.display()).entered();
-    if path.exists() {
-        return Err(Error::Io(std::io::Error::new(
-            std::io::ErrorKind::AlreadyExists,
-            "vault file already exists",
-        )));
-    }
-
-    // Derive keys from the adopted header and unwrap VK. A wrong password or
-    // Secret Key fails here, identically, as InvalidVaultOrCredentials.
-    let urk = KeyHierarchy::derive_unlock_root_key(password, secret_key, header)
-        .map_err(|_| Error::InvalidVaultOrCredentials)?;
-    let mek =
-        KeyHierarchy::derive_mek(&urk, header).map_err(|_| Error::InvalidVaultOrCredentials)?;
-    let vk = KeyHierarchy::unwrap_vk(&mek, header).map_err(|_| Error::InvalidVaultOrCredentials)?;
-
-    let mut conn = Connection::open(path)?;
-    migrations::migrate(&mut conn)?;
-    save_meta(&conn, &header.to_meta())?;
-
-    // Fresh per-device identity for event signing.
-    let mut device_id = [0_u8; 16];
-    brega_crypto::random::fill_random(&mut device_id)?;
-    let signing_key = SigningKey::try_generate().map_err(map_crypto_err)?;
-    let verifying = signing_key.verifying_key();
-    save_local_device(&conn, &vk, &device_id, &signing_key)?;
-    register_device(&conn, &device_id, &verifying, label)?;
-    tracing::info!(vault_id = %header.vault_id, "vault materialized from remote header");
-
-    Ok(OpenVault {
-        conn,
-        vk,
-        header: header.clone(),
-        device: LocalDevice {
-            device_id,
-            signing_key,
-        },
-        path: path.to_path_buf(),
-    })
+    let vk = unwrap_with_password(header, password, secret_key)?;
+    create_package(path, header.clone(), vk, label)
 }
 
-/// Read the vault status (header + schema version) without unwrapping VK.
+/// Read the vault status from its header, without unlocking.
 ///
 /// # Errors
-/// - [`Error::NotFound`] if `path` does not exist.
-/// - [`Error::InvalidVaultOrCredentials`] if the metadata is missing or
-///   malformed (we don't reveal whether it's a tampered or merely
-///   uninitialized vault).
+/// - [`Error::NotFound`] if the package does not exist.
+/// - [`Error::VaultNeedsReinit`] for a pre-v3 vault.
+/// - [`Error::InvalidVaultOrCredentials`] if the header is malformed.
 pub fn status(path: &Path) -> Result<VaultStatus, Error> {
-    if !path.exists() {
-        return Err(Error::NotFound);
-    }
-    let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    let meta = load_meta(&conn)?;
-    let header = VaultHeader::from_meta(&meta).map_err(map_core_err)?;
-    let schema_version: u32 = conn
-        .query_row("PRAGMA user_version", [], |r| r.get(0))
-        .unwrap_or(0);
+    let header = read_header(path)?;
     Ok(VaultStatus {
         vault_id: header.vault_id,
         format_version: header.format_version,
         min_compatible_version: header.min_compatible_version,
+        has_password_slot: header.has_password_slot(),
+        has_recovery_slot: header.recovery.is_some(),
         storage_layout: header.storage_layout,
         created_at: header.created_at,
-        schema_version,
     })
 }
 
-fn load_meta(conn: &Connection) -> Result<BTreeMap<String, Vec<u8>>, Error> {
-    let mut stmt = conn.prepare("SELECT key, value FROM vault_meta")?;
-    let rows = stmt.query_map([], |r| {
-        let k: String = r.get(0)?;
-        let v: Vec<u8> = r.get(1)?;
-        Ok((k, v))
-    })?;
-    let mut out = BTreeMap::new();
-    for row in rows {
-        let (k, v) = row?;
-        out.insert(k, v);
+/// Read and parse a vault package's header.
+///
+/// # Errors
+/// [`Error::NotFound`] if absent, [`Error::VaultNeedsReinit`] for a pre-v3
+/// single-file vault, [`Error::InvalidVaultOrCredentials`] if malformed.
+pub fn read_header(path: &Path) -> Result<VaultHeader, Error> {
+    if path.is_file() {
+        return Err(Error::VaultNeedsReinit);
     }
-    Ok(out)
+    let bytes = match std::fs::read(path.join(HEADER_FILE)) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(Error::NotFound),
+        Err(e) => return Err(Error::Io(e)),
+    };
+    VaultHeader::from_bytes(&bytes).map_err(|e| match map_core_err(e) {
+        Error::Core(_) => Error::InvalidVaultOrCredentials,
+        other => other,
+    })
 }
 
-fn save_meta(conn: &Connection, meta: &BTreeMap<&'static str, Vec<u8>>) -> Result<(), Error> {
-    let mut stmt =
-        conn.prepare("INSERT OR REPLACE INTO vault_meta (key, value) VALUES (?1, ?2)")?;
-    for (k, v) in meta {
-        stmt.execute(params![k, v])?;
+/// Atomically replace a vault package's header.
+pub(crate) fn write_header(path: &Path, header: &VaultHeader) -> Result<(), Error> {
+    atomic_write(&path.join(HEADER_FILE), &header.to_bytes())
+}
+
+/// Write `bytes` to `path` atomically: a sibling temp file, fsync, rename.
+pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), Error> {
+    let name = format!(
+        ".{}.{}.tmp",
+        path.file_name().and_then(|n| n.to_str()).unwrap_or("brega"),
+        Uuid::now_v7().as_simple()
+    );
+    let tmp = path.with_file_name(name);
+    let result = (|| {
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        std::fs::rename(&tmp, path)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
     }
+    result?;
+    sync_parent(path)
+}
+
+/// Flush the directory entry of `path` so a rename or create survives a
+/// crash. Not supported on Windows, where it is skipped.
+pub(crate) fn sync_parent(path: &Path) -> Result<(), Error> {
+    #[cfg(unix)]
+    if let Some(dir) = path.parent() {
+        let dir = if dir.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            dir
+        };
+        std::fs::File::open(dir)?.sync_all()?;
+    }
+    #[cfg(not(unix))]
+    let _ = path;
     Ok(())
+}
+
+/// Open the package's `SQLCipher` database keyed from `vk`, verify the key,
+/// and apply pending migrations.
+pub(crate) fn open_database(
+    path: &Path,
+    vk: &VaultKey,
+    vault_id: &Uuid,
+    create: bool,
+) -> Result<Connection, Error> {
+    let db = path.join(DATABASE_FILE);
+    let mut conn = if create {
+        Connection::open(&db)?
+    } else {
+        if !db.is_file() {
+            return Err(Error::NotFound);
+        }
+        Connection::open_with_flags(&db, OpenFlags::SQLITE_OPEN_READ_WRITE)?
+    };
+    key_connection(&conn, vk, vault_id)?;
+    migrations::migrate(&mut conn)?;
+    Ok(conn)
+}
+
+/// Apply the vault's `SQLCipher` key to `conn` and verify it can read.
+pub(crate) fn key_connection(
+    conn: &Connection,
+    vk: &VaultKey,
+    vault_id: &Uuid,
+) -> Result<(), Error> {
+    use std::fmt::Write as _;
+    let key = KeyHierarchy::derive_database_key(vk, vault_id).map_err(map_core_err)?;
+    // Sized up front: a reallocation would free a copy of the key unzeroed.
+    let mut pragma = Zeroizing::new(String::with_capacity(96));
+    let capacity = pragma.capacity();
+    pragma.push_str("PRAGMA key = \"x'");
+    for b in key.expose_secret() {
+        let _ = write!(pragma, "{b:02x}");
+    }
+    pragma.push_str("'\";");
+    debug_assert_eq!(pragma.capacity(), capacity);
+    conn.execute_batch(&pragma)?;
+    match conn.query_row("SELECT count(*) FROM sqlite_master", [], |r| {
+        r.get::<_, i64>(0)
+    }) {
+        Ok(_) => Ok(()),
+        Err(rusqlite::Error::SqliteFailure(e, _))
+            if e.code == rusqlite::ErrorCode::NotADatabase =>
+        {
+            Err(Error::InvalidVaultOrCredentials)
+        }
+        Err(e) => Err(e.into()),
+    }
+}
+
+fn new_header(vault_id: Uuid, account_id: Uuid) -> Result<VaultHeader, Error> {
+    let mut kdf_salt = [0_u8; 16];
+    let mut hkdf_salt = [0_u8; 32];
+    brega_crypto::random::fill_random(&mut kdf_salt)?;
+    brega_crypto::random::fill_random(&mut hkdf_salt)?;
+    Ok(VaultHeader {
+        magic: MAGIC,
+        format_version: FORMAT_VERSION,
+        min_compatible_version: MIN_COMPAT_VERSION,
+        vault_id,
+        account_id,
+        kdf_version: VAULT_INIT_KDF_VERSION,
+        kdf_salt,
+        hkdf_salt,
+        argon2: VAULT_INIT_ARGON2,
+        vk_wrap_nonce: [0; 12],
+        vk_wrap_ct: Vec::new(),
+        created_at: OffsetDateTime::now_utc(),
+        storage_layout: STORAGE_LAYOUT_V1.to_string(),
+        recovery: None,
+    })
+}
+
+/// Create the package directory, header, and keyed database, then mint
+/// this device's identity. Removes the directory if any step fails.
+fn create_package(
+    path: &Path,
+    header: VaultHeader,
+    vk: VaultKey,
+    label: Option<&str>,
+) -> Result<OpenVault, Error> {
+    let _span = tracing::info_span!("vault::create", path = %path.display()).entered();
+    std::fs::create_dir(path).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::AlreadyExists {
+            Error::Io(std::io::Error::new(
+                std::io::ErrorKind::AlreadyExists,
+                "vault already exists",
+            ))
+        } else {
+            Error::Io(e)
+        }
+    })?;
+    let result = (|| {
+        write_header(path, &header)?;
+        let conn = open_database(path, &vk, &header.vault_id, true)?;
+        let mut device_id = [0_u8; 16];
+        brega_crypto::random::fill_random(&mut device_id)?;
+        let signing_key = SigningKey::try_generate().map_err(map_crypto_err)?;
+        let verifying = signing_key.verifying_key();
+        save_local_device(&conn, &vk, &device_id, &signing_key)?;
+        register_device(&conn, &device_id, &verifying, label)?;
+        sync_parent(path)?;
+        Ok((conn, device_id, signing_key))
+    })();
+    match result {
+        Ok((conn, device_id, signing_key)) => {
+            tracing::info!(vault_id = %header.vault_id, "vault created");
+            Ok(OpenVault {
+                conn,
+                vk,
+                header,
+                device: LocalDevice {
+                    device_id,
+                    signing_key,
+                },
+                path: path.to_path_buf(),
+            })
+        }
+        Err(e) => {
+            let _ = std::fs::remove_dir_all(path);
+            Err(e)
+        }
+    }
 }
 
 /// Local device key encryption: HKDF a small key from VK and AEAD the
@@ -492,7 +644,7 @@ fn local_device_key(vk: &VaultKey) -> Result<brega_crypto::aead::Key, Error> {
     let derived = brega_crypto::kdf::hkdf_sha256_32(
         vk.as_secret().expose_secret(),
         &[],
-        b"tock/v1/local-device-key",
+        b"brega/v1/local-device-key",
     )?;
     Ok(brega_crypto::aead::Key::from_secret(derived))
 }
@@ -506,7 +658,8 @@ fn save_local_device(
     let seed = signing_key.to_secret_bytes();
     let key = local_device_key(vk)?;
     let nonce = brega_crypto::aead::Nonce::try_random()?;
-    let ct = brega_crypto::aead::seal(&key, &nonce, b"tock-local-device-v1", seed.expose_secret())?;
+    let ct =
+        brega_crypto::aead::seal(&key, &nonce, b"brega-local-device-v1", seed.expose_secret())?;
     let mut stmt =
         conn.prepare("INSERT OR REPLACE INTO vault_meta (key, value) VALUES (?1, ?2)")?;
     stmt.execute(params!["local_device_id", device_id.to_vec()])?;
@@ -542,7 +695,7 @@ fn load_local_device(conn: &Connection, vk: &VaultKey) -> Result<LocalDevice, Er
     let key = local_device_key(vk)?;
     let nonce = brega_crypto::aead::Nonce::from_bytes(nonce_arr);
     let seed: Zeroizing<Vec<u8>> =
-        brega_crypto::aead::open(&key, &nonce, b"tock-local-device-v1", &ct)
+        brega_crypto::aead::open(&key, &nonce, b"brega-local-device-v1", &ct)
             .map_err(|_| Error::InvalidVaultOrCredentials)?;
     let seed_arr: [u8; 32] = seed
         .as_slice()

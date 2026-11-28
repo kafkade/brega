@@ -62,6 +62,9 @@ pub struct PushAck {
 pub struct PullBatch {
     /// Events in this batch, in server-assigned order.
     pub events: Vec<SignedEvent>,
+    /// Events of entity kinds this build doesn't know, to retain (#251).
+    /// The cursor may advance past them only once they are stored.
+    pub retained: Vec<crate::wire::RetainedEvent>,
     /// Cursor for the next pull (start from here).
     pub next_cursor: SyncCursor,
     /// Whether there are more events to pull after this batch.

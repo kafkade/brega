@@ -1,8 +1,13 @@
 # ADR-013: Vault format versioning & 1.0 compatibility policy
 
-**Status:** Accepted
+**Status:** Accepted, amended by [ADR-022](ADR-022-vault-format-v3.md)
 **Date:** 2026-07-02
 
+> **Amendment (2026-11-28).** The 1.0 release this policy was written for never
+> shipped (ADR-021). Format v3 replaces v2 **without** an automatic migration:
+> v3 builds refuse v2 vaults with a re-init error (export → re-init → import).
+> The §2 guarantees apply from v3 onward.
+>
 > **Amends [ADR-011](ADR-011-account-based-self-host-two-secret-auth.md)** by
 > ratifying the vault-format break it introduced (`v1` password-only →
 > `v2` two-secret) as the **final pre-1.0 break**, and by committing to a

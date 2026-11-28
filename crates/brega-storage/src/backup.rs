@@ -2,30 +2,28 @@
 //!
 //! ## Why an outer envelope
 //!
-//! Per [ADR-014](../../../docs/adr/ADR-014-at-rest-encryption-app-layer-aead.md)
-//! the 1.0 build stores a **plain `SQLite`** database whose *materialized
-//! domain tables are plaintext at rest* (`tasks.title`/`notes`, every
-//! habit text field, `checklist_items.title`). Copying that file — or
-//! exporting materialized state — produces a **plaintext** archive.
-//! Backup therefore wraps a transactionally-consistent snapshot of the
-//! whole database (`VACUUM INTO`) in an **outer AES-256-GCM envelope**
-//! under a domain-separated backup key, with an **authenticated manifest**
-//! bound as the AEAD AAD.
+//! The vault database is `SQLCipher`-encrypted (format v3, ADR-022), and the
+//! `VACUUM INTO` snapshot stays encrypted under the same key. The outer
+//! **AES-256-GCM envelope** under a domain-separated backup key adds an
+//! **authenticated manifest** (bound as the AEAD AAD) that detects
+//! truncation and rollback, and carries the header needed to unlock the
+//! snapshot without a surviving vault.
 //!
 //! ## Key derivation
 //!
 //! ```text
 //! salt   ← 32 random bytes (fresh per backup)
-//! BK     ← HKDF-SHA256(ikm = VK, salt = salt, info = "Tock/v1/backup")
+//! BK     ← HKDF-SHA256(ikm = VK, salt = salt, info = "brega/v1/backup")
 //! nonce  ← 12 random bytes (fresh per backup)
 //! body   ← AES-256-GCM(key = BK, nonce = nonce, aad = manifest, plaintext = snapshot)
 //! ```
 //!
 //! The per-backup `salt` makes `BK` unique to each backup even for the
-//! same VK, and `"Tock/v1/backup"` domain-separates it from every other
-//! derivation. Restore needs **only** the account password + Secret Key:
-//! the manifest embeds the (non-secret, MEK-wrapped) vault header, so VK
-//! can be unwrapped without a surviving vault file.
+//! same VK, and `"brega/v1/backup"` domain-separates it from every other
+//! derivation. Restore needs **only** one unlock secret (recovery code,
+//! password + Secret Key, or the Vault Key): the manifest embeds the
+//! non-secret vault header with its key slots, so VK can be recovered
+//! without a surviving vault.
 //!
 //! ## On-disk layout (self-describing)
 //!
@@ -42,10 +40,9 @@
 //! rollback — attacks that per-item event AEAD alone cannot detect.
 
 use std::collections::BTreeMap;
-use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
-use brega_core::vault::KeyHierarchy;
+use brega_core::vault::VaultKey;
 use brega_core::vault::header::VaultHeader;
 use brega_crypto::SecretKey;
 use brega_crypto::aead::{self, Key as AeadKey, Nonce as AeadNonce};
@@ -58,20 +55,20 @@ use time::format_description::well_known::Rfc3339;
 use uuid::Uuid;
 
 use crate::Error;
-use crate::vault::{self, OpenVault};
+use crate::vault::{self, DATABASE_FILE, OpenVault, Unlock};
 
 /// Eight-byte magic identifying a brega backup archive.
-const MAGIC: [u8; 8] = *b"TOCKBKUP";
+const MAGIC: [u8; 8] = *b"BREGABKP";
 
 /// On-disk backup envelope format version.
 const BACKUP_FORMAT_VERSION: u16 = 1;
 
 /// Manifest `format_tag`; mirrored into the header framing.
-const FORMAT_TAG: &str = "tock-backup";
+const FORMAT_TAG: &str = "brega-backup";
 
 /// HKDF `info` label domain-separating the backup key from every other
 /// derivation (sync snapshot, item keys, local-device key, …).
-const BK_INFO: &[u8] = b"Tock/v1/backup";
+const BK_INFO: &[u8] = b"brega/v1/backup";
 
 /// Which restore semantics to apply (ADR-018 §3). The mode is an
 /// **explicit** caller choice — never inferred.
@@ -143,7 +140,7 @@ impl HighWater {
 /// byte fields are length-checked on parse.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct BackupManifest {
-    /// Archive family tag (`"tock-backup"`).
+    /// Archive family tag (`"brega-backup"`).
     format_tag: String,
     /// Manifest/envelope format version.
     format_version: u16,
@@ -197,7 +194,7 @@ pub struct RestoreOutcome {
 ///
 /// Produces a transactionally-consistent `SQLite` snapshot with
 /// `VACUUM INTO`, hashes it, seals it with AES-256-GCM under
-/// `BK = HKDF(VK, salt, "Tock/v1/backup")`, and binds an authenticated
+/// `BK = HKDF(VK, salt, "brega/v1/backup")`, and binds an authenticated
 /// manifest as the AEAD AAD. The plaintext snapshot is written to a
 /// temporary file and removed promptly.
 ///
@@ -252,7 +249,7 @@ pub fn create(vault: &OpenVault, out_path: &Path) -> Result<BackupInfo, Error> {
 
     // 8. Frame + atomic write.
     let framed = frame(&manifest_bytes, &body);
-    atomic_write(out_path, &framed)?;
+    vault::atomic_write(out_path, &framed)?;
 
     tracing::info!(
         vault_id = %header.vault_id,
@@ -269,18 +266,46 @@ pub fn create(vault: &OpenVault, out_path: &Path) -> Result<BackupInfo, Error> {
 
 // ── Restore ──────────────────────────────────────────────────────────
 
-/// Restore a backup archive to `target_path`.
-///
-/// Unwraps VK from the manifest-embedded header using `password` +
-/// `secret_key`, re-derives BK, authenticates the manifest (AAD) and body,
-/// verifies the snapshot hash, and swaps the database in place. Then
-/// applies the `mode`-specific identity/cursor handling (ADR-018 §3).
+/// Restore a backup archive to `target_path` with password + Secret Key.
 ///
 /// `expected_account_id` is the account id embedded in the caller's Secret
 /// Key; a mismatch with the archive's account id is a cross-account
-/// restore and is refused. When `target_path` already exists it is checked
-/// for a cross-vault (`vault_id`) or cross-account (`account_id`) mismatch,
-/// and for a high-water **rollback** (refused unless `force`).
+/// restore and is refused. Otherwise as [`restore_with`].
+///
+/// # Errors
+/// As [`restore_with`].
+pub fn restore(
+    backup_path: &Path,
+    target_path: &Path,
+    password: &[u8],
+    secret_key: &SecretKey,
+    expected_account_id: [u8; 16],
+    mode: RestoreMode,
+    force: bool,
+) -> Result<RestoreOutcome, Error> {
+    restore_inner(
+        backup_path,
+        target_path,
+        Unlock::Password {
+            password,
+            secret_key,
+        },
+        Some(expected_account_id),
+        mode,
+        force,
+    )
+}
+
+/// Restore a backup archive to the vault package `target_path` with any
+/// [`Unlock`] secret (e.g. the recovery code on a new device).
+///
+/// Recovers VK from the manifest-embedded header, re-derives BK,
+/// authenticates the manifest (AAD) and body, verifies the snapshot hash,
+/// and swaps the database in place. Then applies the `mode`-specific
+/// identity/cursor handling (ADR-018 §3). When `target_path` already
+/// exists it is checked for a cross-vault (`vault_id`) or cross-account
+/// (`account_id`) mismatch and for a high-water **rollback** (refused
+/// unless `force`), and its header (with any newer key slots) is kept.
 ///
 /// # Errors
 /// - [`Error::InvalidVaultOrCredentials`] for a bad magic/version, a wrong
@@ -288,12 +313,21 @@ pub fn create(vault: &OpenVault, out_path: &Path) -> Result<BackupInfo, Error> {
 ///   manifest/body authentication, a snapshot-hash mismatch, or a
 ///   (non-forced) rollback.
 /// - [`Error::Io`] / [`Error::Sqlite`] on filesystem/schema failures.
-pub fn restore(
+pub fn restore_with(
     backup_path: &Path,
     target_path: &Path,
-    password: &[u8],
-    secret_key: &SecretKey,
-    expected_account_id: [u8; 16],
+    unlock: Unlock<'_>,
+    mode: RestoreMode,
+    force: bool,
+) -> Result<RestoreOutcome, Error> {
+    restore_inner(backup_path, target_path, unlock, None, mode, force)
+}
+
+fn restore_inner(
+    backup_path: &Path,
+    target_path: &Path,
+    unlock: Unlock<'_>,
+    expected_account_id: Option<[u8; 16]>,
     mode: RestoreMode,
     force: bool,
 ) -> Result<RestoreOutcome, Error> {
@@ -315,12 +349,12 @@ pub fn restore(
     let claimed_hash = as_array::<32>(&manifest.snapshot_hash)?;
 
     // Cross-account: the Secret Key's account must match the archive's.
-    if manifest_account != expected_account_id {
+    if expected_account_id.is_some_and(|a| a != manifest_account) {
         return Err(Error::InvalidVaultOrCredentials);
     }
 
-    // Unwrap VK from the embedded header (password + Secret Key). A wrong
-    // password or Secret Key fails here, identically.
+    // Recover VK from the embedded header. A wrong secret fails here,
+    // identically for every kind.
     let header = VaultHeader::from_bytes(&manifest.vault_header)
         .map_err(|_| Error::InvalidVaultOrCredentials)?;
     // Defense-in-depth: the embedded header must agree with the manifest's
@@ -331,12 +365,7 @@ pub fn restore(
     {
         return Err(Error::InvalidVaultOrCredentials);
     }
-    let urk = KeyHierarchy::derive_unlock_root_key(password, secret_key, &header)
-        .map_err(|_| Error::InvalidVaultOrCredentials)?;
-    let mek =
-        KeyHierarchy::derive_mek(&urk, &header).map_err(|_| Error::InvalidVaultOrCredentials)?;
-    let vk =
-        KeyHierarchy::unwrap_vk(&mek, &header).map_err(|_| Error::InvalidVaultOrCredentials)?;
+    let vk = unlock.vault_key(&header)?;
 
     // Re-derive BK and open the body (manifest is the AAD → any tamper or
     // truncation fails here).
@@ -350,7 +379,8 @@ pub fn restore(
     }
 
     // Guard an in-place restore over an existing vault.
-    if let Some(existing) = read_target_identity(target_path)? {
+    let existing = read_target_identity(target_path, &vk)?;
+    if let Some(existing) = &existing {
         if *existing.vault_id.as_bytes() != manifest_vault
             || *existing.account_id.as_bytes() != manifest_account
         {
@@ -364,15 +394,42 @@ pub fn restore(
         }
     }
 
-    // Swap the database in place (atomic rename over the target).
-    atomic_write(target_path, &snapshot)?;
+    // Write the package: keep an existing header (it may hold newer key
+    // slots for the same vault), else adopt the archived one. Stage the new
+    // database fully on disk, then swap it in (atomic rename) while the
+    // target's exclusive lock is held. Journals of the old database were
+    // rolled back when it was opened for the check, so none are left over.
+    if existing.is_none() {
+        std::fs::create_dir_all(target_path)?;
+        vault::write_header(target_path, &header)?;
+        vault::sync_parent(target_path)?;
+    }
+    let db = target_path.join(DATABASE_FILE);
+    let mut staged = TempFile::adjacent_to(&db, "restore");
+    {
+        let mut f = std::fs::File::create(&staged.path)?;
+        std::io::Write::write_all(&mut f, &snapshot)?;
+        f.sync_all()?;
+    }
+    // Windows can't replace a file that is still open; release the lock
+    // just before the swap there.
+    #[cfg(windows)]
+    let existing = existing.map(|mut e| {
+        drop(e.lock.take());
+        e
+    });
+    std::fs::rename(&staged.path, &db)?;
+    staged.keep = true;
+    vault::sync_parent(&db)?;
+    drop(existing);
 
     let vault_id = Uuid::from_bytes(manifest_vault);
+    let reopen = || vault::open_with(target_path, Unlock::Key(clone_key(&vk)));
     match mode {
         RestoreMode::DisasterRecovery => {
             // Identity, clock, cursor, and binding all ride along in the
             // snapshot. Open once to confirm it decrypts, then done.
-            let v = vault::open(target_path, password, secret_key)?;
+            let v = reopen()?;
             v.lock();
             tracing::info!(%vault_id, "disaster-recovery restore complete");
             Ok(RestoreOutcome {
@@ -382,7 +439,7 @@ pub fn restore(
             })
         }
         RestoreMode::Clone => {
-            let mut v = vault::open(target_path, password, secret_key)?;
+            let mut v = reopen()?;
             let new_device_id = v.remint_identity()?;
             crate::sync::set_pull_cursor(&v, 0)?;
             crate::sync::clear_binding(&v)?;
@@ -477,45 +534,58 @@ struct TargetIdentity {
     vault_id: Uuid,
     account_id: Uuid,
     high_water: HighWater,
+    /// Holds an exclusive lock on the target database from the rollback
+    /// check until the replacement is in place.
+    #[cfg_attr(not(windows), allow(dead_code))] // held for its lock
+    lock: Option<Connection>,
 }
 
-fn read_target_identity(path: &Path) -> Result<Option<TargetIdentity>, Error> {
+/// Report a busy or locked target database as "in use".
+fn in_use(e: Error) -> Error {
+    match e {
+        Error::Sqlite(rusqlite::Error::SqliteFailure(f, _))
+            if matches!(
+                f.code,
+                rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked
+            ) =>
+        {
+            Error::InvalidState("the vault is in use; close it before restoring")
+        }
+        other => other,
+    }
+}
+
+fn read_target_identity(path: &Path, vk: &VaultKey) -> Result<Option<TargetIdentity>, Error> {
     if !path.exists() {
         return Ok(None);
     }
-    let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    let mut stmt = conn.prepare("SELECT key, value FROM vault_meta")?;
-    let rows = stmt.query_map([], |r| {
-        Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?))
-    })?;
-    let mut meta = BTreeMap::new();
-    for row in rows {
-        let (k, v) = row?;
-        meta.insert(k, v);
-    }
-    let header = VaultHeader::from_meta(&meta).map_err(|_| Error::InvalidVaultOrCredentials)?;
-    let high_water = HighWater::read(&conn)?;
+    let header = vault::read_header(path)?;
+    let db = path.join(DATABASE_FILE);
+    let (high_water, lock) = if db.is_file() {
+        let conn = Connection::open_with_flags(&db, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        // Refuse to overwrite a database the archive's key can't read: it
+        // belongs to another vault, or the target is damaged. Replacing it
+        // could leave a header whose slots don't match the restored data.
+        // Reading with a writable connection also lets SQLite roll back any
+        // hot journal left by a crash.
+        vault::key_connection(&conn, vk, &header.vault_id).map_err(in_use)?;
+        // Hold off other writers until the swap, so no commit is lost.
+        conn.execute_batch("BEGIN EXCLUSIVE")
+            .map_err(|e| in_use(e.into()))?;
+        (HighWater::read(&conn)?, Some(conn))
+    } else {
+        (HighWater::default(), None)
+    };
     Ok(Some(TargetIdentity {
         vault_id: header.vault_id,
         account_id: header.account_id,
         high_water,
+        lock,
     }))
 }
 
-/// Write `bytes` to `path` atomically: to a sibling temp file, fsync, then
-/// rename over `path`.
-fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), Error> {
-    let tmp = TempFile::adjacent_to(path, "write");
-    {
-        let mut f = std::fs::File::create(&tmp.path)?;
-        f.write_all(bytes)?;
-        f.sync_all()?;
-    }
-    // Consume the guard: on success we rename (moving the file), so the
-    // guard must not also try to remove it afterwards.
-    let tmp_path = tmp.into_path();
-    std::fs::rename(&tmp_path, path)?;
-    Ok(())
+const fn clone_key(vk: &VaultKey) -> VaultKey {
+    VaultKey::from_secret(vk.as_secret().clone_secret())
 }
 
 /// A temporary file adjacent to a destination, removed on drop unless
@@ -533,12 +603,6 @@ impl TempFile {
         let name = format!(".brega-backup-{tag}-{}.tmp", Uuid::now_v7().as_simple());
         let path = dir.map_or_else(|| PathBuf::from(&name), |d| d.join(&name));
         Self { path, keep: false }
-    }
-
-    /// Keep the file and return its path (caller now owns cleanup).
-    fn into_path(mut self) -> PathBuf {
-        self.keep = true;
-        self.path.clone()
     }
 }
 
@@ -620,7 +684,7 @@ mod tests {
         }
 
         // Simulate disaster: the vault file is gone.
-        std::fs::remove_file(&vault_path).expect("rm");
+        std::fs::remove_dir_all(&vault_path).expect("rm");
         assert!(!vault_path.exists());
 
         let outcome = restore(
@@ -662,7 +726,7 @@ mod tests {
             create(&v, &backup_path).expect("create");
             v.lock();
         }
-        std::fs::remove_file(&vault_path).expect("rm");
+        std::fs::remove_dir_all(&vault_path).expect("rm");
 
         // Wrong password → rejected.
         let bad_pw = restore(
@@ -724,7 +788,7 @@ mod tests {
         let tampered = dir.path().join("tampered.bregabak");
         std::fs::write(&tampered, &raw).expect("write");
 
-        std::fs::remove_file(&vault_path).expect("rm");
+        std::fs::remove_dir_all(&vault_path).expect("rm");
         let res = restore(
             &tampered,
             &vault_path,
@@ -755,7 +819,7 @@ mod tests {
         let truncated = dir.path().join("trunc.bregabak");
         std::fs::write(&truncated, &raw).expect("write");
 
-        std::fs::remove_file(&vault_path).expect("rm");
+        std::fs::remove_dir_all(&vault_path).expect("rm");
         let res = restore(
             &truncated,
             &vault_path,

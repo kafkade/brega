@@ -9,6 +9,8 @@
 //! - [`header::VaultHeader`] is the on-disk metadata: magic, format
 //!   version, KDF salts and parameters, the AES-GCM-wrapped Vault Key
 //!   ciphertext, and an opaque `storage_layout` tag.
+//! - [`recovery::RecoveryCode`] is the user-held secret for the header's
+//!   recovery slot.
 //! - [`keys::KeyHierarchy`] performs all key-derivation operations:
 //!   `password → MK` (Argon2id), `MK → MEK` (HKDF), `MEK → VK` (wrap/
 //!   unwrap with AES-256-GCM), and `VK → DK_kind → IK` (HKDF) for
@@ -21,6 +23,10 @@
 
 pub mod header;
 pub mod keys;
+pub mod recovery;
 
-pub use header::{Argon2HeaderParams, FORMAT_VERSION, MAGIC, MIN_COMPAT_VERSION, VaultHeader};
+pub use header::{
+    Argon2HeaderParams, FORMAT_VERSION, MAGIC, MIN_COMPAT_VERSION, RecoveryWrap, VaultHeader,
+};
 pub use keys::{KeyHierarchy, VaultKey, generate_vault_key};
+pub use recovery::RecoveryCode;

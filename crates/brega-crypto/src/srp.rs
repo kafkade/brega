@@ -6,7 +6,7 @@
 //! password *and* the 128-bit Secret Key — rather than from the bare
 //! password. Concretely the caller obtains `x` from
 //! [`crate::kdf::derive_srp_input`] (`x = HKDF(URK, salt_srp,
-//! "Tock/v1/srp-x")`) and feeds the resulting [`SecretBytes<32>`] here. The
+//! "brega/v1/srp-x")`) and feeds the resulting [`SecretBytes<32>`] here. The
 //! verifier `v = g^x mod N` is therefore offline-crackable only by an
 //! attacker who also holds the Secret Key, restoring the 1Password guarantee
 //! to SRP.
@@ -56,10 +56,10 @@ const EPHEMERAL_LEN: usize = 48;
 const HASH_LEN: usize = 32;
 
 /// HKDF `info` label for the short-lived sync bearer token (ADR-010).
-const INFO_BEARER_TOKEN: &[u8] = b"Tock/v1/srp-bearer-token";
+const INFO_BEARER_TOKEN: &[u8] = b"brega/v1/srp-bearer-token";
 
 /// HKDF `info` label for the event-AAD channel-binding tag (ADR-010).
-const INFO_CHANNEL_BINDING: &[u8] = b"Tock/v1/srp-channel-binding";
+const INFO_CHANNEL_BINDING: &[u8] = b"brega/v1/srp-channel-binding";
 
 /// Copy a 32-byte hash output into an owned array without panicking.
 fn to_proof(bytes: &[u8]) -> Result<[u8; HASH_LEN], Error> {

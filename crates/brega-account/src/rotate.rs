@@ -151,7 +151,7 @@ mod tests {
     #![allow(clippy::expect_used, clippy::unwrap_used)]
     use super::*;
     use brega_core::vault::Argon2HeaderParams;
-    use brega_core::vault::header::{FORMAT_VERSION, MAGIC, MIN_COMPAT_VERSION, STORAGE_LAYOUT_V0};
+    use brega_core::vault::header::{FORMAT_VERSION, MAGIC, MIN_COMPAT_VERSION, STORAGE_LAYOUT_V1};
     use brega_core::vault::{KeyHierarchy, generate_vault_key};
 
     fn base_header() -> VaultHeader {
@@ -178,7 +178,8 @@ mod tests {
             vk_wrap_nonce: [0; 12],
             vk_wrap_ct: Vec::new(),
             created_at: time::OffsetDateTime::UNIX_EPOCH,
-            storage_layout: STORAGE_LAYOUT_V0.to_string(),
+            storage_layout: STORAGE_LAYOUT_V1.to_string(),
+            recovery: None,
         }
     }
 

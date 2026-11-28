@@ -162,7 +162,7 @@ mod tests {
     fn roundtrip_simple() {
         let key = fixed_key();
         let nonce = fixed_nonce();
-        let aad = b"tock|v1|test";
+        let aad = b"brega|v1|test";
         let pt = b"the quick brown fox".to_vec();
         let ct = seal(&key, &nonce, aad, &pt).expect("encrypt");
         assert_eq!(ct.len(), pt.len() + 16, "ct should be pt + tag");

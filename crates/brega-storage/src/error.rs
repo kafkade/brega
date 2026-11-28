@@ -32,10 +32,11 @@ pub enum Error {
     #[error("vault requires a newer version of brega")]
     UnsupportedVaultVersion,
 
-    /// Vault uses the legacy password-only format (pre-2SKD) and must be
-    /// re-initialized; there is no automatic migration before 1.0.
+    /// Vault uses a format older than v3 and must be re-initialized
+    /// (export → re-init → import); there is no automatic migration
+    /// (ADR-022).
     #[error(
-        "vault uses the legacy password-only format; re-initialize it (no automatic migration before 1.0)"
+        "vault uses an older format that this build does not open; export it with the build that created it, then re-initialize and import"
     )]
     VaultNeedsReinit,
 

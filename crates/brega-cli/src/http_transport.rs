@@ -321,15 +321,18 @@ impl Transport for HttpTransport {
             .await
             .map_err(|e| Error::Transport(e.to_string()))?;
         let mut events = Vec::with_capacity(parsed.events.len());
+        let mut retained = Vec::new();
         for item in &parsed.events {
             let frame = base64_decode(&item.payload)
                 .map_err(|()| Error::WireFormat("invalid base64 payload"))?;
-            let mut batch = wire::decode_batch(&frame)?;
-            events.append(&mut batch);
+            let mut batch = wire::decode_batch_tolerant(&frame)?;
+            events.append(&mut batch.events);
+            retained.append(&mut batch.retained);
         }
         let next = u64::try_from(parsed.cursor).unwrap_or(cursor.position);
         Ok(PullBatch {
             events,
+            retained,
             next_cursor: SyncCursor::at(next),
             more: parsed.more,
         })

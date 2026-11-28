@@ -387,6 +387,10 @@ pub struct BregaSyncIngestSummary {
     pub applied: u32,
     /// Number of conflicts recorded for review.
     pub conflicts: u32,
+    /// Events of entity kinds this build doesn't know, kept for after an
+    /// upgrade.
+    #[uniffi(default = 0)]
+    pub retained: u32,
 }
 
 /// A pending sync conflict surfaced for user review.

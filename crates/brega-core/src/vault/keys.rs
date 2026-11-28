@@ -17,10 +17,13 @@ use crate::Error;
 use crate::vault::header::VaultHeader;
 
 /// Domain-separated HKDF `info` string for deriving MEK from MK.
-const INFO_MEK: &[u8] = b"tock/v1/mek";
+const INFO_MEK: &[u8] = b"brega/v1/mek";
 
 /// HKDF `info` prefix for per-entity-kind domain keys (`DK_kind`).
-const INFO_DK_PREFIX: &[u8] = b"tock/v1/item/";
+const INFO_DK_PREFIX: &[u8] = b"brega/v1/item/";
+
+/// HKDF `info` for the `SQLCipher` database key.
+const INFO_DATABASE_KEY: &[u8] = b"brega/v3/sqlcipher";
 
 /// HKDF `info` prefix for per-entity item keys (`IK`).
 const INFO_IK_PREFIX: &[u8] = b"item/";
@@ -141,6 +144,19 @@ impl KeyHierarchy {
         Ok(VaultKey(SecretBytes::new(bytes)))
     }
 
+    /// Derive the raw `SQLCipher` key for a vault's database from VK, with
+    /// the vault id as salt.
+    ///
+    /// # Errors
+    /// Returns [`Error::Crypto`] only on internal HKDF failure.
+    pub fn derive_database_key(
+        vk: &VaultKey,
+        vault_id: &uuid::Uuid,
+    ) -> Result<SecretBytes<32>, Error> {
+        hkdf_sha256_32(vk.0.expose_secret(), vault_id.as_bytes(), INFO_DATABASE_KEY)
+            .map_err(Error::from)
+    }
+
     /// Derive a domain key for a given entity kind.
     ///
     /// # Errors
@@ -181,7 +197,7 @@ mod tests {
 
     use super::*;
     use crate::vault::header::{
-        Argon2HeaderParams, FORMAT_VERSION, MAGIC, MIN_COMPAT_VERSION, STORAGE_LAYOUT_V0,
+        Argon2HeaderParams, FORMAT_VERSION, MAGIC, MIN_COMPAT_VERSION, STORAGE_LAYOUT_V1,
     };
     use time::OffsetDateTime;
     use uuid::Uuid;
@@ -212,7 +228,8 @@ mod tests {
             vk_wrap_nonce: nonce,
             vk_wrap_ct: ct,
             created_at: OffsetDateTime::from_unix_timestamp(1_700_000_000).expect("ts"),
-            storage_layout: STORAGE_LAYOUT_V0.to_string(),
+            storage_layout: STORAGE_LAYOUT_V1.to_string(),
+            recovery: None,
         }
     }
 

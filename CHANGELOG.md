@@ -25,10 +25,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   overdue, and slipped tasks, and high-priority tasks with no planned day.
   Correct across DST changes and for timers spanning midnight or the week
   boundary.
+- **Recovery code** (#233): creating a vault shows a 26-character recovery code
+  once. With it, a new device can open the vault or restore an encrypted backup
+  without a password; it can be reset, which retires the old code.
 
 ### Changed
 
-- **Renamed tock → brega** (#226): crates (`brega-*`), binaries (`brega`, `brega-server`), environment variables (`BREGA_*`), config directory, vault/backup file extensions (`.bregavault`, `.bregabak`), Swift modules (`BregaFFI`, `BregaSwift`), and docs. On-disk and cryptographic labels (HKDF/AAD strings, backup magic, `TOCK1:` setup codes, server database filenames) are unchanged until vault format v3 (#233), so existing vaults keep opening.
+- **Vault format v3** (#233, [ADR-022](docs/adr/ADR-022-vault-format-v3.md)):
+  a vault is now a `.bregavault` folder holding a header and an encrypted
+  database. **Breaking:** vaults from earlier builds no longer open; export them
+  with the old build, re-initialize, and import.
+
+- **Renamed tock → brega** (#226): crates (`brega-*`), binaries (`brega`, `brega-server`), environment variables (`BREGA_*`), config directory, vault/backup file extensions (`.bregavault`, `.bregabak`), Swift modules (`BregaFFI`, `BregaSwift`), and docs. Cryptographic labels moved to `brega` with vault format v3 (#233); only `TOCK1:` setup codes and server database filenames keep the old name while that code is dormant.
 - **Product direction re-baselined** (2026-11-26): the first release becomes an
   iPhone + Mac app renamed **brega**, with iCloud sync; the CLI, self-hosted
   server, and web console are dormant. See [docs/release-v1.md](docs/release-v1.md),
@@ -46,11 +54,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   re-sends every unchanged row, and values a newer device
   sent are kept when the older device upgrades. Synced edits to an area no
   longer risk detaching its tasks.
+- **Sync with a newer app version** (#251): a device on an older version no
+  longer stops syncing when a newer device sends a kind of data it doesn't
+  know; it keeps that data aside and applies it after updating.
 - Lists ordered by time (annotations, time blocks, focus sessions) could show
   items out of order when a timestamp's fractional seconds ended in zero (most
   often on Windows); stored timestamps now sort chronologically.
 
 ### Security
+
+- **Whole-vault encryption at rest** (#233, N-02): the vault database is
+  encrypted with SQLCipher under a key derived from the vault key, so task,
+  habit, time, and focus data, the undo history, and backups no longer contain
+  readable text. The vault key is kept wrapped by the recovery code (app) or by
+  password + Secret Key (CLI), never in the clear.
 
 - Upgrade bundled SQLite and URL parsing dependencies to address
   RUSTSEC-2026-0459 and RUSTSEC-2026-0592.

@@ -664,3 +664,197 @@ fn concurrent_reschedules_on_two_devices_are_both_kept() {
         assert_eq!(rows.len(), 2, "both devices' moves are kept");
     }
 }
+
+// ── Unknown entity kinds (#251, N-03) ────────────────────────────────
+
+/// Rename the entity kind inside a one-event wire batch (same length), as a
+/// kind added by a newer build would look to this one.
+fn with_kind(mut batch: Vec<u8>, from: &str, to: &str) -> Vec<u8> {
+    assert_eq!(from.len(), to.len());
+    let mut needle = u32::try_from(from.len()).unwrap().to_le_bytes().to_vec();
+    needle.extend_from_slice(from.as_bytes());
+    let at = batch
+        .windows(needle.len())
+        .position(|w| w == needle.as_slice())
+        .expect("kind in frame");
+    batch[at + 4..at + 4 + to.len()].copy_from_slice(to.as_bytes());
+    batch
+}
+
+fn task_events(v: &OpenVault, titles: &[&str]) -> Vec<brega_core::event::SignedEvent> {
+    for t in titles {
+        task_repo::insert(
+            v.connection(),
+            &NewTask {
+                title: (*t).into(),
+                ..NewTask::default()
+            },
+            &UrgencyConfig::default(),
+        )
+        .expect("insert");
+    }
+    sync::collect_local_changes(v)
+        .expect("collect")
+        .into_iter()
+        .filter(|e| e.event.entity_kind == brega_core::event::EntityKind::Task)
+        .collect()
+}
+
+#[test]
+fn older_build_keeps_syncing_past_an_unknown_entity_kind() {
+    let dir = tempfile::tempdir().expect("tmp");
+    let (a, b) = two_devices(dir.path());
+    ship(&a, &b); // device rows
+    let events = task_events(&a, &["first", "from the future", "third"]);
+    assert_eq!(events.len(), 3);
+
+    // The middle event's kind is unknown to B.
+    let frames: Vec<Vec<u8>> = events
+        .iter()
+        .enumerate()
+        .map(|(i, e)| {
+            let batch = brega_sync::wire::encode_batch(std::slice::from_ref(e)).unwrap();
+            if i == 1 {
+                with_kind(batch, "task", "tasq")
+            } else {
+                batch
+            }
+        })
+        .collect();
+    let mut decoded = brega_sync::wire::DecodedBatch::default();
+    for f in &frames {
+        let d = brega_sync::wire::decode_batch_tolerant(f).expect("tolerant decode");
+        decoded.events.extend(d.events);
+        decoded.retained.extend(d.retained);
+    }
+    let summary = sync::ingest_batch(&b, &decoded).expect("ingest");
+    assert_eq!(summary.applied, 2);
+    assert_eq!(summary.retained, 1);
+
+    let titles: Vec<String> = task_repo::list(b.connection(), false)
+        .unwrap()
+        .into_iter()
+        .map(|t| t.title)
+        .collect();
+    assert!(titles.contains(&"first".to_string()) && titles.contains(&"third".to_string()));
+    assert!(!titles.contains(&"from the future".to_string()));
+
+    // Seeing the same batch again retains nothing new.
+    let again = sync::ingest_batch(&b, &decoded).expect("re-ingest");
+    assert_eq!((again.applied, again.retained), (0, 0));
+}
+
+#[test]
+fn retained_events_apply_after_upgrade_without_user_action() {
+    let dir = tempfile::tempdir().expect("tmp");
+    let (a, b) = two_devices(dir.path());
+    ship(&a, &b);
+    let events = task_events(&a, &["kept for later"]);
+    let frame = brega_sync::wire::encode_batch(&events).unwrap();
+
+    // An older build retained this event; this build knows its kind.
+    let retained = brega_sync::wire::DecodedBatch {
+        events: Vec::new(),
+        retained: vec![brega_sync::wire::RetainedEvent {
+            event_id: events[0].event.id,
+            entity_kind: "task".into(),
+            frame,
+        }],
+    };
+    assert_eq!(sync::ingest_batch(&b, &retained).unwrap().retained, 1);
+    assert!(
+        task_repo::list(b.connection(), false)
+            .unwrap()
+            .iter()
+            .any(|t| t.title == "kept for later"),
+        "the next ingest replays it"
+    );
+    let count: i64 = b
+        .connection()
+        .query_row("SELECT count(*) FROM sync_retained_events", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(count, 0, "replayed events leave the retained set");
+
+    // Later syncs don't apply it twice.
+    sync::ingest_events(&b, &events).unwrap();
+    assert_eq!(task_repo::list(b.connection(), false).unwrap().len(), 1);
+}
+
+#[test]
+fn retained_events_apply_when_the_upgraded_vault_opens() {
+    let dir = tempfile::tempdir().expect("tmp");
+    let path_a = dir.path().join("a.bregavault");
+    let path_b = dir.path().join("b.bregavault");
+    let (a, sk) = vault::init(&path_a, b"password-a").expect("init a");
+    let b = vault::init_with_key(
+        &path_b,
+        b"password-b",
+        &sk,
+        a.header().account_id,
+        a.header().vault_id,
+        clone_vault_key(&a),
+        Some("device-b"),
+    )
+    .expect("init b");
+    ship(&a, &b);
+    let events = task_events(&a, &["waiting for upgrade"]);
+
+    // An older build of B stored the event aside; nothing new arrives later.
+    b.connection()
+        .execute(
+            "INSERT INTO sync_retained_events (event_id, entity_kind, frame, received_at)
+             VALUES (?1, 'task', ?2, '2026-01-01T00:00:00.000000000Z')",
+            rusqlite::params![
+                events[0].event.id.as_bytes().to_vec(),
+                brega_sync::wire::encode_batch(&events).unwrap()
+            ],
+        )
+        .expect("retain");
+    b.lock();
+
+    let b = vault::open(&path_b, b"password-b", &sk).expect("reopen b");
+    assert!(
+        task_repo::list(b.connection(), false)
+            .unwrap()
+            .iter()
+            .any(|t| t.title == "waiting for upgrade"),
+        "opening the upgraded vault applies retained events"
+    );
+}
+
+#[test]
+fn a_retained_event_that_cannot_apply_is_dropped_without_blocking_sync() {
+    let dir = tempfile::tempdir().expect("tmp");
+    let (a, b) = two_devices(dir.path());
+    ship(&a, &b);
+    let bad = task_events(&a, &["forged"]);
+    let mut frame = brega_sync::wire::encode_batch(&bad).unwrap();
+    let sig_byte = frame.len() - 32 - 10; // inside the signature
+    frame[sig_byte] ^= 0xFF;
+    b.connection()
+        .execute(
+            "INSERT INTO sync_retained_events (event_id, entity_kind, frame, received_at)
+             VALUES (?1, 'task', ?2, '2026-01-01T00:00:00.000000000Z')",
+            rusqlite::params![bad[0].event.id.as_bytes().to_vec(), frame],
+        )
+        .expect("retain");
+
+    let fresh = task_events(&a, &["fresh"]);
+    let summary = sync::ingest_events(&b, &fresh).expect("ingest is not blocked");
+    assert_eq!(summary.applied, 1);
+    let titles: Vec<String> = task_repo::list(b.connection(), false)
+        .unwrap()
+        .into_iter()
+        .map(|t| t.title)
+        .collect();
+    assert_eq!(titles, vec!["fresh".to_string()]);
+    let left: i64 = b
+        .connection()
+        .query_row("SELECT count(*) FROM sync_retained_events", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(left, 0, "the unusable event is dropped");
+}

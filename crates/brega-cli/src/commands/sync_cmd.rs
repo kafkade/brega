@@ -175,8 +175,8 @@ pub fn run_sync(vault: &OpenVault, args: &SyncArgs) -> CmdResult {
         let mut conflicts = 0_usize;
         loop {
             let batch = transport.pull(cursor, PULL_PAGE).await?;
-            if !batch.events.is_empty() {
-                let summary = sync::ingest_events(vault, &batch.events)?;
+            if !batch.events.is_empty() || !batch.retained.is_empty() {
+                let summary = sync::ingest_batch(vault, &decoded(&batch))?;
                 pulled += summary.applied;
                 conflicts += summary.conflicts;
             }
@@ -236,8 +236,8 @@ fn reconcile_before_push(vault: &OpenVault, server: &str) -> CmdResult {
         let mut conflicts = 0_usize;
         loop {
             let batch = transport.pull(cursor, PULL_PAGE).await?;
-            if !batch.events.is_empty() {
-                let summary = sync::ingest_events(vault, &batch.events)?;
+            if !batch.events.is_empty() || !batch.retained.is_empty() {
+                let summary = sync::ingest_batch(vault, &decoded(&batch))?;
                 pulled += summary.applied;
                 conflicts += summary.conflicts;
             }
@@ -437,8 +437,8 @@ pub fn run_onboard_accept(
     runtime.block_on(async {
         loop {
             let batch = reg_transport.pull(cursor, PULL_PAGE).await?;
-            if !batch.events.is_empty() {
-                sync::ingest_events(&new_vault, &batch.events)?;
+            if !batch.events.is_empty() || !batch.retained.is_empty() {
+                sync::ingest_batch(&new_vault, &decoded(&batch))?;
             }
             cursor = batch.next_cursor;
             sync::set_pull_cursor(&new_vault, cursor.position)?;
@@ -663,4 +663,12 @@ fn hex_encode(bytes: &[u8]) -> String {
         let _ = write!(&mut s, "{b:02x}");
     }
     s
+}
+
+/// Split a pulled batch into the form `sync::ingest_batch` takes.
+fn decoded(batch: &brega_sync::transport::PullBatch) -> brega_sync::wire::DecodedBatch {
+    brega_sync::wire::DecodedBatch {
+        events: batch.events.clone(),
+        retained: batch.retained.clone(),
+    }
 }
