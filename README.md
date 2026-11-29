@@ -1,4 +1,11 @@
-# brega
+<!-- markdownlint-disable MD033 MD041 -->
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="brand/assets/brega-lockup-horizontal-night.svg">
+    <img alt="brega" src="brand/assets/brega-lockup-horizontal-paper.svg" width="340">
+  </picture>
+</h1>
+<!-- markdownlint-enable MD033 MD041 -->
 
 > Unified personal productivity engine — tasks, habits, time tracking,
 > and focus timer fused into a single end-to-end encrypted, local-first
