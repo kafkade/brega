@@ -79,6 +79,27 @@ ID / Touch ID enforced by the Secure Enclave rather than by app code. The
 Keychain code is Swift (#235); Rust receives VK through
 `open_vault_with_key`.
 
+Details settled in #235:
+
+- On a device without a biometric sensor (e.g. a Mac without Touch ID) the
+  device-only item uses `.userPresence`, so the device password unlocks it.
+- The app reads the synced item only after a user-presence check
+  (`LAContext`, `.deviceOwnerAuthentication`), then writes a new device-only
+  copy.
+- The recovery code must be confirmed by typing its last group before the
+  vault opens. If the app quits before that, the next unlock issues a new code
+  (the unconfirmed one is retired) and asks again. "Pending" is tracked per
+  vault id on the device that issued the code, so other devices never rotate
+  a code saved elsewhere.
+- Keychain items are named by vault id (`device:<id>`, `synced:<id>`), read
+  from the header before unlocking. Keys are replaced only after a key opens
+  the vault, and never deleted because an open failed.
+- Rotating the recovery code replaces the only recovery slot, so the app
+  rotates it only when this device stores the key; without one (e.g. an
+  unsigned build), the code is never reset. A two-slot rotation that keeps
+  the old code valid until the new one is confirmed would remove this
+  restriction.
+
 ### 5. File protection
 
 On iOS the package uses `NSFileProtectionCompleteUntilFirstUserAuthentication`.

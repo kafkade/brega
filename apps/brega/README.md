@@ -16,32 +16,49 @@ xcodegen generate                # writes Brega.xcodeproj
 open Brega.xcodeproj             # run the "Brega" scheme on My Mac or a simulator
 ```
 
-Command line:
+Command line (unit tests on both platforms; UI tests on the simulator):
 
 ```sh
 xcodebuild test -project Brega.xcodeproj -scheme Brega \
   -destination 'platform=macOS' CODE_SIGN_IDENTITY=-
 xcodebuild test -project Brega.xcodeproj -scheme Brega \
   -destination 'platform=iOS Simulator,name=iPhone 16,OS=26.5'
+xcodebuild test -project Brega.xcodeproj -scheme BregaUITests \
+  -destination 'platform=iOS Simulator,name=iPhone 16,OS=26.5'
 ```
+
+Launching with `-uiTesting` uses a fresh vault location and an in-memory key
+store, so it never touches your real vault or Keychain.
 
 Re-run `cargo xtask xcframework` after changing Rust code, and
 `xcodegen generate` after adding or removing files.
 
-## Signing
+## Signing and the Keychain
 
-Mac and simulator builds sign to run locally. Running on a device, or using
-Keychain access groups and iCloud, needs a team: set it in Xcode
-(Signing & Capabilities) or pass `DEVELOPMENT_TEAM=...` to `xcodebuild`.
+The app keeps the vault key in the Keychain (a Touch ID / Face ID-protected
+copy on the device and an iCloud-synced copy). On macOS that needs a build
+signed with a development team. Without one, the app still works, but it
+warns that the key wasn't stored and you'll need the recovery code on every
+launch.
+
+To sign with your team (a free Personal Team is enough for your own Mac):
+
+```sh
+BREGA_DEVELOPMENT_TEAM=<your team ID> xcodegen generate
+open Brega.xcodeproj   # first build from Xcode registers this Mac with the team
+```
+
+Simulator builds don't need a team.
 
 ## Layout
 
 | Path | Contents |
 | --- | --- |
 | `Sources/Brega/App` | App entry point |
-| `Sources/Brega/Core` | App state, `CoreClient` over `BregaSwift`, Keychain, biometrics |
+| `Sources/Brega/Core` | App state and unlock flow, `CoreClient` over `BregaSwift`, `VaultKeyStore` (Keychain), biometrics |
 | `Sources/Brega/Features`, `Navigation`, `Components`, `Theme` | Screens and shared views |
-| `Tests/BregaTests` | Unit tests, including a smoke test through the Rust core |
+| `Tests/BregaTests` | Unit tests: unlock flow and smoke tests through the Rust core, Keychain store |
+| `Tests/BregaUITests` | UI tests (iOS Simulator): onboarding and recovery-code confirmation |
 
 The simulator slice of the Rust core is arm64 only, so simulator builds
 exclude x86_64.

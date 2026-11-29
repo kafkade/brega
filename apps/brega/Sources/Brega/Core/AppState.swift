@@ -1,385 +1,368 @@
 import SwiftUI
 import BregaSwift
 
-/// App-wide observable state.
+/// App-wide observable state: vault lifecycle (onboarding, unlock, recovery)
+/// and navigation.
 ///
-/// Holds vault lifecycle status, navigation state, biometric preferences,
-/// and the active `CoreClient` reference. Each window in Stage Manager gets
-/// its own `AppState` instance (created inside `WindowGroup` content).
-/// Does NOT hold secrets — the vault key lives only inside `CoreActor`.
+/// Unlock model (ADR-022): the vault key lives in the Keychain
+/// (``VaultKeyStore``); the recovery code, shown once at creation, opens the
+/// vault on a device without the key. There is no password. Keychain items
+/// are named by vault id. One instance per scene; the Mac app has a single
+/// window so the lifecycle isn't duplicated.
 @Observable
 @MainActor
 final class AppState {
 
-    enum VaultStatus: Sendable {
+    /// Which lifecycle screen to show.
+    enum Phase: Equatable, Sendable {
+        /// No vault yet: create one or recover an existing one.
+        case welcome
+        /// A vault and a key on this device (or in iCloud Keychain).
         case locked
-        case unlocking
+        /// A vault but no usable key here: enter the recovery code.
+        case recover
+        /// Unlocked; the main UI.
         case unlocked
-        case error(String)
     }
 
-    var vaultStatus: VaultStatus = .locked
+    private(set) var phase: Phase = .welcome
+    /// A vault operation is in flight.
+    private(set) var isBusy = false
+    /// Last error to show on the current screen.
+    var errorMessage: String?
+    /// A recovery code the user must confirm before continuing. While set,
+    /// the recovery-code screen covers everything else.
+    private(set) var pendingRecoveryCode: String?
+    /// Why the key could not be stored in the Keychain (e.g. an unsigned
+    /// build, or Touch ID not set up): the recovery code is then the only way
+    /// back in. `nil` when it was stored.
+    private(set) var keyNotStoredReason: String?
+    var keyNotStored: Bool { keyNotStoredReason != nil }
+
     var showQuickAdd = false
 
-    /// The active core client. Replaced with a live client when the
-    /// vault is unlocked; locked sentinel until then.
+    /// The active core client; a locked sentinel until unlocked.
     var client: any CoreClient = LockedCoreClient()
 
-    /// The underlying workspace handle for sync/pairing operations.
     private var workspace: BregaWorkspace?
+    /// Workspace opened during creation, entered once the code is confirmed.
+    private var pendingWorkspace: BregaWorkspace?
 
-    /// Sync transport/orchestration entry point for the unlocked vault.
-    private var syncClient: SyncClient?
+    let vaultPath: String
+    /// The local vault's id (from its header), which names its Keychain items.
+    private(set) var vaultId: String?
+    private let keyStore: any VaultKeyStore
+    private let presence: any UserPresenceCheck
+    private let defaults: UserDefaults
 
-    /// Persisted sync server URL for the current vault.
-    var syncServerURL = ""
-
-    /// Optional device label sent during sync registration.
-    var syncDeviceLabel = ""
-
-    /// Hosted-mode bearer token stored in the Keychain.
-    var syncAuthToken = ""
-
-    /// SRP channel-binding tag stored in the Keychain alongside the token.
-    var syncChannelBinding = ""
-
-    /// Whether a sync run is currently in flight.
-    var isSyncing = false
-
-    /// Latest sync summary for display in Settings.
-    var lastSyncSummary: String?
-
-    /// Latest sync-specific error.
-    var syncError: String?
-
-    /// When the last successful sync completed.
-    var lastSyncAt: Date?
-
-    /// Unresolved sync conflicts surfaced from the Rust sync engine.
-    var syncConflicts: [BregaSyncConflict] = []
-
-    /// Master password held transiently in memory while the vault is unlocked,
-    /// so the user can opt in to biometric unlock (which caches it in the
-    /// Keychain) after unlocking. Cleared on `lock()`.
-    private var sessionPassword: String?
-
-    // MARK: - iPad navigation state
-
-    /// Currently selected sidebar item (iPad NavigationSplitView).
-    var selectedSidebarItem: SidebarItem = .today
-
-    /// Currently selected task ID in the content column (drives detail column).
-    var selectedTaskId: String?
-
-    /// Set of selected task IDs for multi-select operations (iPad).
-    var selectedTaskIds: Set<String> = []
-
-    // MARK: - Biometric state
-
-    /// Whether the user has opted in to biometric unlock. Persisted in UserDefaults.
-    var biometricEnabled: Bool {
-        get { UserDefaults.standard.bool(forKey: "biometricEnabled") }
-        set { UserDefaults.standard.set(newValue, forKey: "biometricEnabled") }
-    }
-
-    /// Whether biometric authentication is available on this device.
-    var biometricAvailable: Bool { BiometricService.isAvailable() }
-
-    /// The type of biometric hardware (Face ID, Touch ID, or none).
-    var biometricType: BiometricService.BiometricType { BiometricService.currentType() }
-
-    /// Whether a biometric-cached vault key exists in the Keychain.
-    var hasCachedBiometricKey: Bool { KeychainService.hasCachedKey() }
-
-    /// Whether biometric unlock should be offered on the lock screen.
-    var canOfferBiometricUnlock: Bool {
-        biometricEnabled && biometricAvailable && hasCachedBiometricKey && !didExplicitlyLock
-    }
-
-    /// Set when the user manually locks the vault. Prevents auto-triggering
-    /// biometric unlock until the next app launch or password unlock.
+    /// Set when the user locks manually; suppresses the automatic unlock
+    /// prompt until the next launch.
     var didExplicitlyLock = false
-
-    /// Tracks whether biometric auto-trigger has already been attempted
-    /// for this lock-screen appearance. Prevents repeated prompts.
+    /// Whether the automatic unlock prompt already ran for this lock screen.
     var didAttemptAutoUnlock = false
 
-    // MARK: - Initializer
+    // MARK: - Navigation state
 
-    init() {
-        // Validate install ID — clears stale Keychain items after reinstall
-        KeychainService.validateInstallId()
+    var selectedSidebarItem: SidebarItem = .today
+    var selectedTaskId: String?
+    var selectedTaskIds: Set<String> = []
 
-        // Reconcile: if Keychain item was invalidated by OS (biometric change),
-        // disable the preference to avoid showing a broken biometric button.
-        if biometricEnabled && !KeychainService.hasCachedKey() {
-            biometricEnabled = false
-        }
+    // MARK: - Biometric info
+
+    var biometricType: BiometricService.BiometricType { BiometricService.currentType() }
+
+    /// How this device unlocks the vault, for display.
+    var unlockMethodLabel: String {
+        biometricType == .none ? "Device password" : biometricType.label
     }
 
-    // MARK: - Vault lifecycle
+    var hasSyncedKey: Bool { vaultId.map { keyStore.hasSyncedKey(vaultId: $0) } ?? false }
 
-    func unlock(path: String, password: String) async {
-        vaultStatus = .unlocking
+    /// Whether this device stores the vault key. Without it the recovery code
+    /// is the only way in, so the app never rotates the code.
+    var hasStoredKey: Bool {
+        guard let id = vaultId else { return false }
+        return keyStore.hasDeviceKey(vaultId: id) || keyStore.hasSyncedKey(vaultId: id)
+    }
+
+    // MARK: - Init
+
+    init(
+        vaultPath: String = VaultLocation.vaultPath(),
+        keyStore: any VaultKeyStore = KeychainVaultKeyStore(),
+        presence: any UserPresenceCheck = SystemUserPresenceCheck(),
+        defaults: UserDefaults = .standard
+    ) {
+        self.vaultPath = vaultPath
+        self.keyStore = keyStore
+        self.presence = presence
+        self.defaults = defaults
+        refreshPhase()
+    }
+
+    /// Build the state for this launch. `-uiTesting` uses an in-memory key
+    /// store and a fresh vault location.
+    static func forLaunch() -> AppState {
+        guard ProcessInfo.processInfo.arguments.contains("-uiTesting") else {
+            return AppState()
+        }
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("brega-ui-\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return AppState(
+            vaultPath: dir.appendingPathComponent("ui.bregavault").path,
+            keyStore: InMemoryVaultKeyStore(),
+            presence: FixedUserPresenceCheck(),
+            defaults: UserDefaults(suiteName: "brega-ui-\(UUID().uuidString)") ?? .standard
+        )
+    }
+
+    private var vaultExists: Bool {
+        FileManager.default.fileExists(atPath: vaultPath)
+    }
+
+    /// Recompute the lifecycle phase from what is on disk and in the Keychain.
+    func refreshPhase() {
+        guard phase != .unlocked, pendingRecoveryCode == nil else { return }
+        guard vaultExists else {
+            vaultId = nil
+            phase = .welcome
+            return
+        }
         do {
-            let secretKey = try KeychainService.loadSecretKey()
-            let workspace = try await BregaWorkspace.open(
-                path: path, password: Data(password.utf8), secretKey: secretKey
-            )
-            await finishUnlock(with: workspace, password: password)
+            let id = try vaultInfo(path: vaultPath).vaultId
+            vaultId = id
+            phase = keyStore.hasDeviceKey(vaultId: id) || keyStore.hasSyncedKey(vaultId: id)
+                ? .locked : .recover
         } catch {
-            vaultStatus = .error(Self.describe(error))
+            vaultId = nil
+            phase = .recover
+            errorMessage = Self.describe(error)
         }
     }
 
-    func createVault(path: String, password: String) async {
-        vaultStatus = .unlocking
+    // MARK: - Create
+
+    /// Create a new vault, store its key, and show the recovery code.
+    func createVault() async {
+        await run {
+            let created = try await BregaWorkspace.createVault(
+                path: vaultPath, deviceLabel: Self.deviceLabel
+            )
+            let id = try await BregaWorkspace.vaultInfo(path: vaultPath).vaultId
+            vaultId = id
+            storeKey(created.vaultKey, vaultId: id)
+            recoveryPending = true
+            pendingWorkspace = created.workspace
+            pendingRecoveryCode = created.recoveryCode
+        }
+    }
+
+    // MARK: - Recovery code confirmation
+
+    /// Confirm the shown recovery code by its last group. Returns whether it
+    /// matched; on a match the app continues (into the vault, or back to it).
+    @discardableResult
+    func confirmRecoveryCode(typed: String) async -> Bool {
+        guard let code = pendingRecoveryCode,
+              RecoveryCodeConfirmation.matches(code: code, typed: typed)
+        else { return false }
+        recoveryPending = false
+        pendingRecoveryCode = nil
+        if let pending = pendingWorkspace {
+            pendingWorkspace = nil
+            await enter(pending)
+        }
+        return true
+    }
+
+    /// Replace the recovery code (Settings). The new code must be confirmed.
+    func resetRecoveryCode() async {
+        guard let session = workspace, hasStoredKey else { return }
+        await run {
+            // Marked first: if this session ends before the user confirms,
+            // the next unlock issues a fresh code.
+            recoveryPending = true
+            let code = try await session.resetRecoveryCode()
+            // Don't reveal a code if the vault was locked meanwhile.
+            guard phase == .unlocked, workspace === session else { return }
+            pendingRecoveryCode = code
+        }
+    }
+
+    // MARK: - Unlock
+
+    /// Unlock with the key on this device (biometric / password prompt), or
+    /// with the iCloud-synced key after a user-presence check. Cancelling
+    /// leaves the vault locked. Stored keys are never deleted here.
+    func unlock() async {
+        guard !isBusy else { return }
+        guard let id = vaultId else {
+            refreshPhase()
+            return
+        }
+        isBusy = true
+        errorMessage = nil
+        defer { isBusy = false }
         do {
-            let (workspace, secretKey) = try await BregaWorkspace.create(
-                path: path, password: Data(password.utf8)
-            )
-            // Persist the generated Secret Key so the vault can be reopened.
-            // TODO(onboarding): surface the Emergency Kit to the user once,
-            // prompting them to save it, before caching here.
-            try KeychainService.saveSecretKey(secretKey)
-            await finishUnlock(with: workspace, password: password)
+            var fromSynced = false
+            let key: Data
+            do {
+                guard keyStore.hasDeviceKey(vaultId: id) else { throw VaultKeyError.notFound }
+                key = try keyStore.loadDeviceKey(vaultId: id, reason: "Unlock your brega vault")
+            } catch VaultKeyError.notFound {
+                guard keyStore.hasSyncedKey(vaultId: id) else { throw VaultKeyError.notFound }
+                try await presence.authenticate(reason: "Unlock your brega vault")
+                key = try keyStore.loadSyncedKey(vaultId: id)
+                fromSynced = true
+            }
+            let ws = try await BregaWorkspace.open(path: vaultPath, vaultKey: key)
+            if fromSynced {
+                // It opened this vault: keep a biometric-gated copy for
+                // everyday unlock on this device.
+                try? keyStore.saveDeviceCopy(key, vaultId: id)
+            }
+            await afterOpen(ws)
+        } catch VaultKeyError.cancelled {
+            // Stay locked without an error.
+        } catch VaultKeyError.notFound {
+            phase = .recover
+            errorMessage = "This device doesn't have the vault key. Enter your recovery code."
+        } catch let error as BregaError where error == .InvalidCredentials {
+            phase = .recover
+            errorMessage = "The stored key didn't open this vault. Enter your recovery code."
         } catch {
-            vaultStatus = .error(Self.describe(error))
+            errorMessage = Self.describe(error)
         }
     }
 
-    func adoptPairedWorkspace(_ workspace: BregaWorkspace, password: String) async {
-        await finishUnlock(with: workspace, password: password)
+    // MARK: - Recover
+
+    /// Open the vault with its recovery code and store its key on this device.
+    func recover(code: String) async {
+        await run {
+            let recovered = try await BregaWorkspace.recover(path: vaultPath, recoveryCode: code)
+            let id = try await BregaWorkspace.vaultInfo(path: vaultPath).vaultId
+            vaultId = id
+            // The code opened the vault, so this key is right: replace any
+            // stored copies.
+            storeKey(recovered.vaultKey, vaultId: id)
+            await afterOpen(recovered.workspace)
+        }
     }
+
+    // MARK: - Lock
 
     func lock() {
+        guard !isBusy else { return }
         if let live = client as? BregaCoreClient {
             Task { try? await live.lock() }
         }
         client = LockedCoreClient()
         workspace = nil
-        syncClient = nil
-        sessionPassword = nil
-        vaultStatus = .locked
+        pendingWorkspace = nil
+        pendingRecoveryCode = nil
+        phase = .locked
+        refreshPhaseAfterLock()
         selectedSidebarItem = .today
         selectedTaskId = nil
         selectedTaskIds = []
         didExplicitlyLock = true
         didAttemptAutoUnlock = false
-        isSyncing = false
-        syncError = nil
-        lastSyncSummary = nil
-        syncConflicts = []
     }
 
-    /// Human-readable description for a vault error, mapping the common
-    /// `BregaError` cases to friendly text.
-    private static func describe(_ error: Error) -> String {
-        if let bregaError = error as? BregaError {
-            switch bregaError {
-            case .InvalidCredentials:
-                return "Incorrect master password or Secret Key."
-            case .VaultNotFound:
-                return "No vault found. Create one to get started."
-            default:
-                return "Could not open the vault. Please try again."
-            }
+    private func refreshPhaseAfterLock() {
+        guard let id = vaultId else {
+            phase = vaultExists ? .recover : .welcome
+            return
         }
-        return error.localizedDescription
-    }
-
-    // MARK: - Biometric unlock
-
-    /// Unlock the vault using biometric authentication.
-    ///
-    /// The biometric prompt is triggered by the Keychain access itself —
-    /// `SecItemCopyMatching` presents Face ID / Touch ID when the item
-    /// has `.biometryCurrentSet` access control.
-    func unlockWithBiometrics() async {
-        vaultStatus = .unlocking
-        do {
-            let reason = "Unlock your brega vault"
-            let password = try KeychainService.loadMasterPassword(reason: reason)
-            let secretKey = try KeychainService.loadSecretKey()
-            let workspace = try await BregaWorkspace.open(
-                path: VaultLocation.vaultPath(), password: Data(password.utf8), secretKey: secretKey
-            )
-            await finishUnlock(with: workspace, password: password)
-        } catch let error as KeychainError {
-            switch error {
-            case .userCancelled:
-                // Don't show error — user intentionally cancelled
-                vaultStatus = .locked
-            case .itemNotFound:
-                // Keychain item was invalidated (biometric change / reinstall)
-                biometricEnabled = false
-                vaultStatus = .error(
-                    "\(biometricType.label) unlock was reset. "
-                    + "Enter your master password to re-enable it."
-                )
-            case .authenticationFailed:
-                vaultStatus = .error("\(biometricType.label) authentication failed. Try again or use your password.")
-            default:
-                vaultStatus = .error(error.localizedDescription ?? "Biometric unlock failed.")
-            }
-        } catch {
-            vaultStatus = .error("Biometric unlock failed: \(Self.describe(error))")
+        if !(keyStore.hasDeviceKey(vaultId: id) || keyStore.hasSyncedKey(vaultId: id)) {
+            phase = .recover
         }
-    }
-
-    // MARK: - Biometric enable / disable
-
-    /// Enable biometric unlock by caching the master password in the Keychain.
-    ///
-    /// Must be called while the vault is unlocked — the password captured at
-    /// unlock time is stored under biometric protection so it can be passed to
-    /// `open_workspace` on future biometric unlocks.
-    func enableBiometrics() throws {
-        guard case .unlocked = vaultStatus, let password = sessionPassword else { return }
-        try KeychainService.saveMasterPassword(password)
-        biometricEnabled = true
-    }
-
-    /// Disable biometric unlock and remove the cached password.
-    func disableBiometrics() {
-        KeychainService.deleteVaultKey()
-        biometricEnabled = false
-    }
-
-    // MARK: - Sync settings / actions
-
-    var hasSyncConfiguration: Bool {
-        !syncServerURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    }
-
-    func refreshSyncState() async {
-        guard let workspace else { return }
-        do {
-            let info = try await workspace.syncDeviceInfo()
-            syncServerURL = info.serverUrl ?? ""
-            syncDeviceLabel = info.deviceLabel ?? ""
-            syncConflicts = try await workspace.listSyncConflicts()
-            syncError = nil
-        } catch {
-            syncError = Self.describe(error)
-        }
-
-        do {
-            syncAuthToken = try KeychainService.loadSyncAuthToken()
-        } catch KeychainError.itemNotFound {
-            syncAuthToken = ""
-        } catch {
-            syncError = error.localizedDescription
-        }
-
-        do {
-            syncChannelBinding = try KeychainService.loadSyncChannelBinding()
-        } catch KeychainError.itemNotFound {
-            syncChannelBinding = ""
-        } catch {
-            syncError = error.localizedDescription
-        }
-    }
-
-    func saveSyncSettings() async {
-        guard let workspace else { return }
-        do {
-            try await workspace.setSyncServerURL(syncServerURL.trimmingCharacters(in: .whitespacesAndNewlines))
-            let trimmedLabel = syncDeviceLabel.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmedLabel.isEmpty {
-                try await workspace.setSyncDeviceLabel(trimmedLabel)
-            }
-            let trimmedToken = syncAuthToken.trimmingCharacters(in: .whitespacesAndNewlines)
-            if trimmedToken.isEmpty {
-                KeychainService.deleteSyncAuthToken()
-            } else {
-                try KeychainService.saveSyncAuthToken(trimmedToken)
-                syncAuthToken = trimmedToken
-            }
-            syncError = nil
-            await refreshSyncState()
-        } catch {
-            syncError = Self.describe(error)
-        }
-    }
-
-    func syncNow() async {
-        guard let syncClient else { return }
-        isSyncing = true
-        syncError = nil
-        defer { isSyncing = false }
-
-        do {
-            let result = try await syncClient.sync(authToken: currentSyncToken, channelBinding: currentChannelBinding)
-            lastSyncAt = Date()
-            lastSyncSummary = "Pushed \(result.pushed), pulled \(result.pulled), conflicts \(result.conflicts)."
-            await refreshSyncState()
-        } catch {
-            syncError = Self.describe(error)
-        }
-    }
-
-    func resolveSyncConflict(id: String) async {
-        guard let workspace else { return }
-        do {
-            if try await workspace.resolveSyncConflict(id: id) {
-                await refreshSyncState()
-            }
-        } catch {
-            syncError = Self.describe(error)
-        }
-    }
-
-    func beginPairingInvite() async throws -> BregaPairingInviteSession {
-        guard let workspace else { throw BregaError.Locked }
-        return try await workspace.beginPairingInvite(
-            serverURL: syncServerURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        )
-    }
-
-    func uploadOnboardingBlob(
-        session: BregaPairingInviteSession,
-        responseCode: String
-    ) async throws {
-        let invite = try await session.invite()
-        let details = try PairingCodeCodec.decodeAcceptor(responseCode)
-        let blob = try await session.buildOnboardingBlob(
-            peerPubkeyHex: details.accepterPubkey,
-            peerFingerprintHex: details.accepterFingerprint,
-            targetDeviceIdHex: details.rendezvousDeviceId
-        )
-        try await SyncClient.putOnboardingBlob(
-            invite: invite,
-            targetDeviceID: details.rendezvousDeviceId,
-            blob: blob,
-            authToken: currentSyncToken
-        )
     }
 
     // MARK: - Internals
 
-    private var currentSyncToken: String? {
-        let trimmed = syncAuthToken.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? nil : trimmed
+    /// Whether this device issued a recovery code the user hasn't confirmed
+    /// for the current vault (set at creation and reset, cleared on
+    /// confirmation). Other devices never see this flag, so they don't rotate
+    /// a code saved elsewhere.
+    private var recoveryPending: Bool {
+        get { vaultId.map { defaults.bool(forKey: "recoveryCodePending:\($0)") } ?? false }
+        set { if let id = vaultId { defaults.set(newValue, forKey: "recoveryCodePending:\(id)") } }
     }
 
-    private var currentChannelBinding: String? {
-        let trimmed = syncChannelBinding.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? nil : trimmed
+    private func storeKey(_ key: Data, vaultId id: String) {
+        do {
+            try keyStore.save(key, vaultId: id)
+            keyNotStoredReason = nil
+        } catch {
+            keyNotStoredReason = Self.describe(error)
+        }
     }
 
-    private func finishUnlock(with workspace: BregaWorkspace, password: String) async {
-        let liveClient = BregaCoreClient(workspace: workspace)
-        self.workspace = workspace
-        self.syncClient = SyncClient(workspace: workspace)
-        client = liveClient
-        sessionPassword = password
-        vaultStatus = .unlocked
+    /// After opening: if this device issued a code the user never confirmed
+    /// (e.g. the app quit on that screen), issue a new one and ask again.
+    private func afterOpen(_ ws: BregaWorkspace) async {
+        if !recoveryPending {
+            await enter(ws)
+            return
+        }
+        // Without a stored key, rotating would leave nothing that opens the
+        // vault if the app quit before the new code was saved. The user just
+        // used the code (or created the vault this session), so keep it.
+        guard hasStoredKey else {
+            recoveryPending = false
+            await enter(ws)
+            return
+        }
+        do {
+            let code = try await ws.resetRecoveryCode()
+            pendingWorkspace = ws
+            pendingRecoveryCode = code
+        } catch {
+            errorMessage = Self.describe(error)
+        }
+    }
+
+    private func enter(_ ws: BregaWorkspace) async {
+        workspace = ws
+        client = BregaCoreClient(workspace: ws)
+        phase = .unlocked
+        errorMessage = nil
         didExplicitlyLock = false
         didAttemptAutoUnlock = false
-        await refreshSyncState()
-        if hasSyncConfiguration {
-            Task { await syncNow() }
+    }
+
+    private func run(_ body: () async throws -> Void) async {
+        guard !isBusy else { return }
+        isBusy = true
+        errorMessage = nil
+        defer { isBusy = false }
+        do {
+            try await body()
+        } catch {
+            errorMessage = Self.describe(error)
         }
+    }
+
+    private static var deviceLabel: String {
+        ProcessInfo.processInfo.hostName
+    }
+
+    static func describe(_ error: Error) -> String {
+        if let e = error as? BregaError {
+            switch e {
+            case .InvalidCredentials:
+                return "That recovery code doesn't open this vault."
+            case .InvalidInput:
+                return "Recovery codes have 26 letters and digits."
+            case .VaultNotFound:
+                return "No vault found on this device."
+            default:
+                return "Something went wrong opening the vault. Please try again."
+            }
+        }
+        return (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
     }
 }

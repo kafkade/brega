@@ -16,6 +16,7 @@ struct ContentView: View {
         @Bindable var appState = appState
 
         rootLayout
+        .accessibilityIdentifier("mainContent")
         .sheet(isPresented: $appState.showQuickAdd) {
             QuickAddSheet()
         }

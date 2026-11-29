@@ -1,180 +1,185 @@
 import SwiftUI
 
-/// Vault create / unlock screen.
-///
-/// Shown when `AppState.vaultStatus` is `.locked` or `.error`.
-/// Offers biometric unlock (Face ID / Touch ID) when available and enabled,
-/// with master password as fallback.
+/// Lifecycle screens shown while the vault is not unlocked: welcome (create
+/// or recover), unlock with Face ID / Touch ID, and recover with a code.
 struct VaultSetupView: View {
     @Environment(AppState.self) private var appState
-
-    @State private var password = ""
-    @State private var confirmPassword = ""
-    @State private var isCreating = false
-    @State private var showCreate = false
-    @State private var showJoinExisting = false
 
     var body: some View {
         NavigationStack {
             VStack(spacing: BregaTheme.Spacing.xxl) {
                 Spacer()
-
-                // App icon placeholder
-                Image(systemName: "checkmark.seal.fill")
-                    .font(.system(size: 80))
-                    .foregroundStyle(BregaTheme.Colors.accent)
-                    .accessibilityHidden(true)
-
-                Text("brega")
-                    .font(.largeTitle)
-                    .bold()
-
-                Text("Your encrypted productivity vault")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-
+                header
                 Spacer()
-
-                VStack(spacing: BregaTheme.Spacing.md) {
-                    if case .error(let message) = appState.vaultStatus {
-                        Label(message, systemImage: "exclamationmark.triangle.fill")
-                            .foregroundStyle(.red)
-                            .font(.caption)
-                            .multilineTextAlignment(.center)
-                            .accessibilityLabel("Error")
-                            .accessibilityValue(message)
-                    }
-
-                    // Biometric unlock button — shown prominently when available
-                    if appState.canOfferBiometricUnlock && !showCreate {
-                        biometricUnlockButton
-                    }
-
-                    // Password form
-                    SecureField("Master password", text: $password)
-                        .textFieldStyle(.roundedBorder)
-                        .textContentType(.password)
-
-                    if showCreate {
-                        SecureField("Confirm password", text: $confirmPassword)
-                            .textFieldStyle(.roundedBorder)
-                            .textContentType(.newPassword)
-                    }
-
-                    Button {
-                        Task { await unlock() }
-                    } label: {
-                        if case .unlocking = appState.vaultStatus {
-                            ProgressView()
-                                .frame(maxWidth: .infinity)
-                        } else {
-                            Text(showCreate ? "Create Vault" : "Unlock")
-                                .frame(maxWidth: .infinity)
-                        }
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.large)
-                    .disabled(password.isEmpty || isUnlocking)
-                    .accessibilityHint(primaryActionAccessibilityHint)
-
-                    Button(showCreate ? "I have a vault" : "Create new vault") {
-                        withAnimation {
-                            showCreate.toggle()
-                            confirmPassword = ""
-                        }
-                    }
-                    .font(.caption)
-
-                    if !showCreate {
-                        Button("Join existing vault") {
-                            showJoinExisting = true
-                        }
-                        .font(.caption)
+                Group {
+                    switch appState.phase {
+                    case .welcome:
+                        WelcomeActions()
+                    case .locked:
+                        UnlockActions()
+                    case .recover, .unlocked:
+                        RecoverForm(intro: "Enter the recovery code you saved when you created the vault.")
                     }
                 }
+                .frame(maxWidth: 420)
                 .padding(.horizontal, BregaTheme.Spacing.xxl)
-
+                if let message = appState.errorMessage {
+                    Label(message, systemImage: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.red)
+                        .font(.callout)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, BregaTheme.Spacing.xxl)
+                        .accessibilityIdentifier("vaultError")
+                }
                 Spacer()
             }
             .platformHiddenNavigationBar()
-            .onAppear {
-                attemptAutoUnlock()
-            }
-            .sheet(isPresented: $showJoinExisting) {
-                JoinExistingVaultSheet()
-                    .environment(appState)
-            }
         }
     }
 
-    // MARK: - Biometric button
-
-    @ViewBuilder
-    private var biometricUnlockButton: some View {
-        let bioType = appState.biometricType
-
-        Button {
-            Task { await appState.unlockWithBiometrics() }
-        } label: {
-            Label("Unlock with \(bioType.label)", systemImage: bioType.systemImage)
-                .frame(maxWidth: .infinity)
+    private var header: some View {
+        VStack(spacing: BregaTheme.Spacing.md) {
+            Image(systemName: "checkmark.seal.fill")
+                .font(.system(size: 72))
+                .foregroundStyle(BregaTheme.Colors.accent)
+                .accessibilityHidden(true)
+            Text("brega")
+                .font(.largeTitle)
+                .bold()
+            Text("Tasks, focus, time, and habits — private and encrypted.")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
         }
-        .buttonStyle(.bordered)
-        .controlSize(.large)
-        .tint(BregaTheme.Colors.accent)
+        .padding(.horizontal, BregaTheme.Spacing.xxl)
     }
+}
 
-    // MARK: - Auto-unlock
+/// First launch: create a vault or recover one.
+private struct WelcomeActions: View {
+    @Environment(AppState.self) private var appState
+    @State private var showRecover = false
 
-    /// Auto-trigger biometric unlock on first appearance if conditions are met.
-    private func attemptAutoUnlock() {
-        guard appState.canOfferBiometricUnlock,
-              !appState.didAttemptAutoUnlock else { return }
+    var body: some View {
+        VStack(spacing: BregaTheme.Spacing.md) {
+            if showRecover {
+                RecoverForm(intro: "Enter the recovery code of the vault you want to open.")
+                Button("Back") { showRecover = false }
+                    .font(.callout)
+            } else {
+                Button {
+                    Task { await appState.createVault() }
+                } label: {
+                    BusyLabel(title: "Create vault", busy: appState.isBusy)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+                .disabled(appState.isBusy)
+                .accessibilityIdentifier("createVault")
+                Text("No account or password. Your data stays encrypted on your devices.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                Button("I have a recovery code") { showRecover = true }
+                    .font(.callout)
+                    .accessibilityIdentifier("showRecover")
+            }
+        }
+    }
+}
 
-        appState.didAttemptAutoUnlock = true
-        Task {
-            // Small delay to let the view appear before showing biometric prompt
+/// Vault and key present: unlock with biometrics (prompted automatically
+/// once per lock screen unless the user locked manually).
+private struct UnlockActions: View {
+    @Environment(AppState.self) private var appState
+    @State private var showRecover = false
+
+    var body: some View {
+        VStack(spacing: BregaTheme.Spacing.md) {
+            if showRecover {
+                RecoverForm(intro: "Enter your recovery code.")
+                Button("Back") { showRecover = false }
+                    .font(.callout)
+            } else {
+                let type = appState.biometricType
+                Button {
+                    Task { await appState.unlock() }
+                } label: {
+                    if appState.isBusy {
+                        ProgressView().frame(maxWidth: .infinity)
+                    } else {
+                        Label(
+                            type == .none ? "Unlock" : "Unlock with \(type.label)",
+                            systemImage: type.systemImage
+                        )
+                        .frame(maxWidth: .infinity)
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+                .disabled(appState.isBusy)
+                .accessibilityIdentifier("unlock")
+                Button("Use recovery code") { showRecover = true }
+                    .font(.callout)
+            }
+        }
+        .task {
+            guard !appState.didExplicitlyLock, !appState.didAttemptAutoUnlock else { return }
+            appState.didAttemptAutoUnlock = true
             try? await Task.sleep(for: .milliseconds(300))
-            await appState.unlockWithBiometrics()
+            await appState.unlock()
         }
     }
+}
 
-    // MARK: - Helpers
+/// Recovery code entry.
+struct RecoverForm: View {
+    @Environment(AppState.self) private var appState
+    let intro: String
+    @State private var code = ""
 
-    private var isUnlocking: Bool {
-        if case .unlocking = appState.vaultStatus { return true }
-        return false
-    }
-
-    private var primaryActionAccessibilityHint: String {
-        if isUnlocking {
-            return "Wait for the current vault action to finish."
-        }
-
-        if password.isEmpty {
-            return showCreate
-                ? "Enter a master password to create your vault."
-                : "Enter your master password to unlock the vault."
-        }
-
-        return showCreate
-            ? "Creates a new encrypted vault using the entered master password."
-            : "Unlocks your encrypted vault using the entered master password."
-    }
-
-    private func unlock() async {
-        if showCreate {
-            guard password == confirmPassword else {
-                appState.vaultStatus = .error("Passwords don't match")
-                return
+    var body: some View {
+        VStack(spacing: BregaTheme.Spacing.md) {
+            Text(intro)
+                .font(.callout)
+                .multilineTextAlignment(.center)
+            TextField("XXXXX-XXXXX-XXXXX-XXXXX-XXXXXX", text: $code)
+                .textFieldStyle(.roundedBorder)
+                .font(.body.monospaced())
+                .autocorrectionDisabled()
+                .platformTextInputAutocapitalizationCharacters()
+                .accessibilityIdentifier("recoveryCodeInput")
+                .onSubmit(submit)
+            Button(action: submit) {
+                BusyLabel(title: "Open vault", busy: appState.isBusy)
             }
-            await appState.createVault(path: defaultVaultPath(), password: password)
-        } else {
-            await appState.unlock(path: defaultVaultPath(), password: password)
+            .buttonStyle(.borderedProminent)
+            .controlSize(.large)
+            .disabled(RecoveryCodeConfirmation.normalize(code).count != 26 || appState.isBusy)
+            .accessibilityIdentifier("recover")
         }
     }
 
-    private func defaultVaultPath() -> String {
-        VaultLocation.vaultPath()
+    private func submit() {
+        guard RecoveryCodeConfirmation.normalize(code).count == 26 else { return }
+        let typed = code
+        Task {
+            await appState.recover(code: typed)
+            code = ""
+        }
+    }
+}
+
+/// A full-width button label that turns into a spinner while busy.
+struct BusyLabel: View {
+    let title: String
+    let busy: Bool
+
+    var body: some View {
+        if busy {
+            ProgressView().frame(maxWidth: .infinity)
+        } else {
+            Text(title).frame(maxWidth: .infinity)
+        }
     }
 }

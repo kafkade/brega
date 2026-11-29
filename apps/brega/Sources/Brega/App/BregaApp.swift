@@ -2,34 +2,47 @@ import SwiftUI
 
 /// brega — tasks, focus, time, and habits on iPhone and Mac.
 ///
-/// The app entry point. Each `WindowGroup` window gets its own `AppState`.
-/// Gates on vault status: locked → `VaultSetupView`, unlocked → `ContentView`.
+/// The app entry point. Gates on the vault lifecycle: recovery code to
+/// confirm → `RecoveryCodeView`, unlocked → `ContentView`, otherwise
+/// `VaultSetupView`.
 @main
 struct BregaApp: App {
 
     var body: some Scene {
+        // One window on the Mac: the vault lifecycle (unlock, recovery-code
+        // issuance and confirmation) lives in a single `AppState`.
+        #if os(macOS)
+        Window("brega", id: "main") {
+            RootSceneView()
+        }
+        .commands {
+            BregaCommands()
+        }
+        #else
         WindowGroup {
             RootSceneView()
         }
         .commands {
             BregaCommands()
         }
+        #endif
     }
 }
 
 /// Per-window root view that owns its own `AppState`, so sidebar selection
 /// and task state don't bleed across windows. Handles `brega://` URLs.
 private struct RootSceneView: View {
-    @State private var appState = AppState()
+    @State private var appState = AppState.forLaunch()
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         Group {
-            switch appState.vaultStatus {
-            case .locked, .unlocking, .error:
-                VaultSetupView()
-            case .unlocked:
+            if let code = appState.pendingRecoveryCode {
+                RecoveryCodeView(code: code)
+            } else if appState.phase == .unlocked {
                 ContentView()
+            } else {
+                VaultSetupView()
             }
         }
         .environment(appState)
@@ -37,11 +50,8 @@ private struct RootSceneView: View {
             handleDeepLink(url)
         }
         .onChange(of: scenePhase) { _, phase in
-            guard phase == .background || phase == .inactive else { return }
-            guard case .unlocked = appState.vaultStatus else { return }
-            if appState.hasSyncConfiguration {
-                Task { await appState.syncNow() }
-            }
+            // Pick up keys or vaults that changed while in the background.
+            if phase == .active { appState.refreshPhase() }
         }
     }
 
