@@ -174,6 +174,11 @@ public final class BregaWorkspace: @unchecked Sendable {
         )
     }
 
+    /// Read a vault's id and format from its header without unlocking it.
+    public static func vaultInfo(path: String) async throws -> BregaVaultInfo {
+        try await performStatic { try BregaFFI.vaultInfo(path: path) }
+    }
+
     /// Open the vault at `path` with its Vault Key (read from the Keychain).
     public static func open(path: String, vaultKey: Data) async throws -> BregaWorkspace {
         let handle = try await performStatic {

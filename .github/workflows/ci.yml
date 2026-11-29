@@ -271,6 +271,7 @@ jobs:
                 for d in ds if d["name"].startswith("iPhone")]
           print(ok[0])')
           xcodebuild test -project Brega.xcodeproj -scheme Brega -destination "id=$udid"
+          xcodebuild test -project Brega.xcodeproj -scheme BregaUITests -destination "id=$udid"
 
   # --- Web app build + tests ---
   web:

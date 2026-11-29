@@ -38,7 +38,8 @@ pub use account::{
 };
 pub use error::BregaError;
 pub use lifecycle::{
-    BregaVaultCreated, BregaVaultRecovered, create_vault, open_vault_with_key, recover_vault,
+    BregaVaultCreated, BregaVaultInfo, BregaVaultRecovered, create_vault, open_vault_with_key,
+    recover_vault, vault_info,
 };
 pub use planning::{
     BregaAreaReview, BregaReviewWeek, BregaWeeklyReview, format_duration_minutes,
@@ -514,6 +515,13 @@ mod tests {
         assert_eq!(created.recovery_code.len(), 30);
         created.workspace.lock().expect("lock");
 
+        let info = vault_info(path.clone()).expect("info");
+        assert_eq!(info.format_version, 3);
+        assert!(info.has_recovery_slot);
+        assert!(matches!(
+            vault_info("/nonexistent/x.bregavault".into()),
+            Err(BregaError::VaultNotFound)
+        ));
         let ws = open_vault_with_key(path.clone(), created.vault_key.clone()).expect("open");
         assert!(ws.list_tasks().expect("list").is_empty());
         let new_code = ws.reset_recovery_code().expect("reset");

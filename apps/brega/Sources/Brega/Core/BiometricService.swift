@@ -2,9 +2,9 @@ import LocalAuthentication
 
 /// Lightweight wrapper around LAContext for checking biometric availability.
 ///
-/// This service only checks device capabilities — actual biometric authentication
-/// happens through `KeychainService.loadVaultKey(reason:)`, which uses the
-/// Keychain's built-in biometric gate as the security boundary.
+/// This service only checks device capabilities — the biometric prompt comes
+/// from reading the vault key's Keychain item (`VaultKeyStore`), which is the
+/// security boundary.
 enum BiometricService {
 
     /// The type of biometric authentication available on this device.
@@ -40,6 +40,19 @@ enum BiometricService {
         let context = LAContext()
         var error: NSError?
         return context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &error)
+    }
+
+    /// The biometric hardware present, whether or not it is set up.
+    static func hardwareType() -> BiometricType {
+        let context = LAContext()
+        var error: NSError?
+        // `biometryType` is only populated after this call, even if it fails.
+        _ = context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &error)
+        switch context.biometryType {
+        case .faceID: return .faceID
+        case .touchID: return .touchID
+        default: return .none
+        }
     }
 
     /// The type of biometric hardware available.

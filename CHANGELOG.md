@@ -25,6 +25,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   overdue, and slipped tasks, and high-priority tasks with no planned day.
   Correct across DST changes and for timers spanning midnight or the week
   boundary.
+- **Onboarding and unlock in the app** (#235): first launch creates the vault
+  and shows the recovery code once, and you confirm it by typing its last
+  group. Later launches unlock with Face ID / Touch ID (or the device password
+  where there's no sensor); cancelling keeps the vault locked. A new device
+  opens the vault with the key from iCloud Keychain or the recovery code, and
+  Settings can reset the code. No master password or account.
 - **brega app for iPhone and Mac** (#234): one SwiftUI app for iOS 26 and
   macOS 26 over the Rust core, built and tested in CI on both platforms. Early
   build: unlock and screens are being reworked for v1.

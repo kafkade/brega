@@ -53,6 +53,34 @@ fn map_open_err(e: brega_storage::Error) -> BregaError {
     }
 }
 
+/// Non-secret facts about a vault, read from its header without unlocking.
+#[derive(uniffi::Record)]
+pub struct BregaVaultInfo {
+    /// Vault UUID.
+    pub vault_id: String,
+    /// Vault format version.
+    pub format_version: u16,
+    /// Whether the header has a recovery-code slot.
+    pub has_recovery_slot: bool,
+}
+
+/// Read a vault's header without unlocking it (e.g. to find which Keychain
+/// item holds its key).
+///
+/// # Errors
+/// [`BregaError::VaultNotFound`] if absent, [`BregaError::InvalidState`] for
+/// an older vault format, [`BregaError::InvalidCredentials`] if malformed.
+#[uniffi::export]
+#[allow(clippy::needless_pass_by_value)]
+pub fn vault_info(path: String) -> Result<BregaVaultInfo, BregaError> {
+    let status = vault::status(&PathBuf::from(&path)).map_err(map_open_err)?;
+    Ok(BregaVaultInfo {
+        vault_id: status.vault_id.to_string(),
+        format_version: status.format_version,
+        has_recovery_slot: status.has_recovery_slot,
+    })
+}
+
 /// Create a new vault package at `path` with a fresh Vault Key and
 /// recovery code. Fails if `path` exists.
 ///
