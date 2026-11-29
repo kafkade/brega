@@ -33,6 +33,7 @@ jobs:
       ci: ${{ steps.filter.outputs.ci }}
       docs: ${{ steps.filter.outputs.docs }}
       web: ${{ steps.filter.outputs.web }}
+      app: ${{ steps.filter.outputs.app }}
     steps:
       - uses: actions/checkout@v7
       - uses: dorny/paths-filter@v4
@@ -54,6 +55,8 @@ jobs:
             docs:
               - '**/*.md'
               - '.markdownlint-cli2.jsonc'
+            app:
+              - 'apps/brega/**'
             web:
               - 'apps/web/**'
               - 'crates/brega-wasm/**'
@@ -230,9 +233,9 @@ jobs:
   # Builds the BregaFFI XCFramework via `cargo xtask xcframework` and runs the
   # BregaSwift integration tests against the real Rust core (macOS slice).
   apple:
-    name: Apple bindings (Swift)
+    name: Apple (bindings + app)
     needs: changes
-    if: github.event_name == 'push' || needs.changes.outputs.rust == 'true' || needs.changes.outputs.ci == 'true'
+    if: github.event_name == 'push' || needs.changes.outputs.rust == 'true' || needs.changes.outputs.ci == 'true' || needs.changes.outputs.app == 'true'
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v7
@@ -246,26 +249,28 @@ jobs:
       - name: Run BregaSwift tests
         run: swift test
         working-directory: bindings/swift
-
-  # --- Future: iOS app build ---
-  # ios:
-  #   name: iOS build (smoke test)
-  #   needs: changes
-  #   if: github.event_name == 'push' || needs.changes.outputs.rust == 'true'
-  #   runs-on: macos-latest
-  #   steps:
-  #     - uses: actions/checkout@v7
-  #     - uses: dtolnay/rust-toolchain@master
-  #       with:
-  #         toolchain: ${{ env.RUST_TOOLCHAIN }}
-  #         targets: aarch64-apple-ios,aarch64-apple-ios-sim
-  #     - uses: Swatinem/rust-cache@v2
-  #     - name: Build UniFFI bindings
-  #       run: cargo build -p brega-uniffi --target aarch64-apple-ios
-  #     - name: Build iOS app
-  #       run: |
-  #         cd apps/ios
-  #         xcodebuild build -scheme Brega -destination 'generic/platform=iOS Simulator' -skipMacroValidation
+      - name: Generate app project
+        working-directory: apps/brega
+        run: |
+          xcodebuild -version
+          brew install xcodegen
+          xcodegen generate
+      - name: Build and test app (macOS)
+        working-directory: apps/brega
+        run: >-
+          xcodebuild test -project Brega.xcodeproj -scheme Brega
+          -destination 'platform=macOS' CODE_SIGN_IDENTITY=-
+      - name: Build and test app (iOS Simulator)
+        working-directory: apps/brega
+        run: |
+          udid=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          devs = json.load(sys.stdin)["devices"]
+          ok = [d["udid"] for rt, ds in sorted(devs.items(), reverse=True)
+                if "iOS-2" in rt and int(rt.split("iOS-")[1].split("-")[0]) >= 26
+                for d in ds if d["name"].startswith("iPhone")]
+          print(ok[0])')
+          xcodebuild test -project Brega.xcodeproj -scheme Brega -destination "id=$udid"
 
   # --- Web app build + tests ---
   web:

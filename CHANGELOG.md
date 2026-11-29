@@ -25,6 +25,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   overdue, and slipped tasks, and high-priority tasks with no planned day.
   Correct across DST changes and for timers spanning midnight or the week
   boundary.
+- **brega app for iPhone and Mac** (#234): one SwiftUI app for iOS 26 and
+  macOS 26 over the Rust core, built and tested in CI on both platforms. Early
+  build: unlock and screens are being reworked for v1.
 - **Recovery code** (#233): creating a vault shows a 26-character recovery code
   once. With it, a new device can open the vault or restore an encrypted backup
   without a password; it can be reset, which retires the old code.
