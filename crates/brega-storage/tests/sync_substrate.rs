@@ -907,3 +907,77 @@ fn two_devices_reconciling_one_focus_session_log_its_time_once() {
         assert_eq!(session[0].state, FocusState::Completed);
     }
 }
+
+#[test]
+fn habit_days_logged_on_two_devices_merge_into_one_streak() {
+    use brega_core::domain::habit::{HabitDirection, NewHabit};
+    use brega_storage::repo::habit_repo;
+    use time::macros::{date, datetime};
+
+    let dir = tempfile::tempdir().expect("tmp");
+    let (a, b) = two_devices(dir.path());
+    let habit = habit_repo::insert(
+        a.connection(),
+        &NewHabit {
+            title: "read".into(),
+            identity: None,
+            cue: None,
+            craving: None,
+            response: None,
+            reward: None,
+            direction: HabitDirection::Build,
+            cadence: "\"daily\"".into(),
+            minimum: "\"boolean\"".into(),
+            stack_after: None,
+            stack_delay_s: 0,
+            area_id: None,
+            project_id: None,
+        },
+    )
+    .expect("habit");
+    ship(&a, &b);
+    let sid_b = habit_repo::list(b.connection(), false).unwrap()[0].sid;
+
+    // Offline: A (New York) logs 1 and 2 March; B (Tokyo) also logs 2 March
+    // and then 3 March, which in Tokyo starts while New York is on the 2nd.
+    let ny = datetime!(2026-03-02 12:00 UTC);
+    habit_repo::log_day(
+        a.connection(),
+        habit.sid,
+        date!(2026 - 03 - 01),
+        ny - time::Duration::days(1),
+    )
+    .unwrap();
+    habit_repo::log_day(a.connection(), habit.sid, date!(2026 - 03 - 02), ny).unwrap();
+    habit_repo::log_day(
+        b.connection(),
+        sid_b,
+        date!(2026 - 03 - 02),
+        datetime!(2026-03-02 01:00 UTC),
+    )
+    .unwrap();
+    habit_repo::log_day(
+        b.connection(),
+        sid_b,
+        date!(2026 - 03 - 03),
+        datetime!(2026-03-02 16:00 UTC),
+    )
+    .unwrap();
+    sync_round(&a, &b);
+    sync_round(&a, &b);
+
+    for (v, sid) in [(&a, habit.sid), (&b, sid_b)] {
+        let entries = habit_repo::get_entries(v.connection(), sid).unwrap();
+        assert_eq!(
+            entries.len(),
+            3,
+            "2 March logged on both devices is one entry"
+        );
+        // New York is still on 2 March: Tokyo's 3rd counts toward the best
+        // streak but not yet the current one.
+        let ny_view = habit_repo::status(v.connection(), sid, date!(2026 - 03 - 02)).unwrap();
+        assert_eq!((ny_view.current_streak, ny_view.best_streak), (2, 3));
+        let tokyo_view = habit_repo::status(v.connection(), sid, date!(2026 - 03 - 03)).unwrap();
+        assert_eq!((tokyo_view.current_streak, tokyo_view.days_done), (3, 3));
+    }
+}

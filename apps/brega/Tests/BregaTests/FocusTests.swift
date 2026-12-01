@@ -69,8 +69,8 @@ final class FocusTests: XCTestCase {
         let block = try XCTUnwrap(logged.first)
         XCTAssertEqual(block.startedAt.timeIntervalSince(session.startedAt), 0, accuracy: 0.001)
         XCTAssertLessThan(block.duration, 5)
-        let credited = try await client.listHabits().first { $0.id == habit.id }
-        XCTAssertEqual(credited?.xp, 1, "focus logged the habit")
+        let credited = try await client.habit(id: habit.id, on: .today())
+        XCTAssertEqual(credited?.doneToday, true, "focus logged the habit")
 
         _ = try await client.resumeFocus(sid: session.sid)
         try await client.completeTask(id: task.id)

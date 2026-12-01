@@ -91,7 +91,7 @@ fn invalid(message: impl Into<String>) -> BregaError {
     }
 }
 
-fn parse_date(field: &str, s: &str) -> Result<time::Date, BregaError> {
+pub fn parse_date(field: &str, s: &str) -> Result<time::Date, BregaError> {
     brega_core::domain::reschedule::slot_date(s)
         .filter(|_| s.len() == 10)
         .ok_or_else(|| invalid(format!("{field}: expected YYYY-MM-DD, got {s:?}")))

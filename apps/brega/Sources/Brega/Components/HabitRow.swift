@@ -1,20 +1,13 @@
 import SwiftUI
 
-/// A habit row showing title, identity, streak, and level.
+/// A habit row: title, current and best streak, and a check for today.
 struct HabitRow: View {
     let habit: HabitItem
-    var onLog: (() -> Void)?
+    /// Log today, or undo it when it's already done.
+    var onToggle: (() -> Void)?
 
     var body: some View {
         HStack(spacing: BregaTheme.Spacing.md) {
-            // Direction indicator
-            Circle()
-                .fill(habit.direction == .build
-                    ? BregaTheme.Colors.habitBuild
-                    : BregaTheme.Colors.habitBreak)
-                .frame(width: 10, height: 10)
-                .accessibilityLabel(habit.direction == .build ? "Build habit" : "Break habit")
-
             VStack(alignment: .leading, spacing: BregaTheme.Spacing.xxs) {
                 Text(habit.title)
                     .font(.body)
@@ -27,38 +20,40 @@ struct HabitRow: View {
                 }
 
                 HStack(spacing: BregaTheme.Spacing.sm) {
-                    Label("\(habit.streakCurrent)d", systemImage: "flame.fill")
+                    Label("\(habit.streakCurrent)", systemImage: "flame.fill")
                         .font(.caption)
                         .foregroundStyle(habit.streakCurrent > 0 ? .orange : .secondary)
-                        .accessibilityLabel("Streak: \(habit.streakCurrent) days")
+                        .accessibilityLabel("Current streak: \(habit.streakCurrent) days")
+                        .accessibilityIdentifier("habitStreak")
+
+                    Text("Best \(habit.streakBest)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .accessibilityLabel("Best streak: \(habit.streakBest) days")
 
                     Label("Lv.\(habit.level)", systemImage: "star.fill")
                         .font(.caption)
                         .foregroundStyle(.yellow)
                         .accessibilityLabel("Level \(habit.level)")
-
-                    Text(habit.levelName)
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
                 }
             }
 
             Spacer()
 
-            Button {
-                onLog?()
-            } label: {
-                Image(systemName: habit.direction == .build
-                    ? "checkmark.circle"
-                    : "xmark.circle")
-                    .font(.title2)
-                    .foregroundStyle(BregaTheme.Colors.accent)
+            if habit.trackable {
+                Button {
+                    onToggle?()
+                } label: {
+                    Image(systemName: habit.doneToday ? "checkmark.circle.fill" : "circle")
+                        .font(.title2)
+                        .foregroundStyle(habit.doneToday ? BregaTheme.Colors.habitBuild : .secondary)
+                        .contentTransition(.symbolEffect(.replace))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(habit.doneToday ? "Done today" : "Not done today")
+                .accessibilityHint(habit.doneToday ? "Undoes today." : "Marks the habit done today.")
+                .accessibilityIdentifier("habitToggle")
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(habit.direction == .build ? "Log habit" : "Log slip")
-            .accessibilityHint(habit.direction == .build
-                ? "Records a completion for this habit"
-                : "Records a slip for this habit")
         }
         .padding(.vertical, BregaTheme.Spacing.xxs)
     }

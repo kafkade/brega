@@ -62,9 +62,17 @@ protocol CoreClient: Sendable {
     func updateTimeZone() async throws
 
     // MARK: Habits
-    func listHabits() async throws -> [HabitItem]
+    /// Active habits as of the local `day`: done that day, streaks.
+    func listHabits(on day: Day) async throws -> [HabitItem]
+    /// One habit as of the local `day`; `nil` if unknown.
+    func habit(id: String, on day: Day) async throws -> HabitItem?
+    /// A new daily habit to build.
     func addHabit(title: String, identity: String?) async throws -> HabitItem
-    func logHabit(id: String, notes: String?) async throws -> HabitEntryItem
+    /// Mark a habit done on `day` (once per day; again changes nothing).
+    func logHabit(id: String, day: Day) async throws -> HabitItem
+    /// Undo `day`: no longer done, however it was logged.
+    func undoHabit(id: String, day: Day) async throws -> HabitItem
+    func archiveHabit(id: String) async throws
     /// Opt a habit in or out of focus credit (habits to build only).
     func setHabitFocusCredit(id: String, enabled: Bool) async throws -> HabitItem
 

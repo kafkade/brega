@@ -33,11 +33,11 @@ use crate::error::BregaError;
 use crate::planning::{BregaReviewWeek, BregaWeeklyReview};
 use crate::tracking::{BregaTimeTotals, BregaTimeWindow};
 use crate::types::{
-    BregaArea, BregaAreaPatch, BregaFocusSession, BregaHabit, BregaHabitEntry, BregaNewArea,
-    BregaNewFocusSession, BregaNewHabit, BregaNewProject, BregaNewTask, BregaNewTimeBlock,
-    BregaPairingAcceptorInfo, BregaPairingInvite, BregaProject, BregaSyncConflict,
-    BregaSyncDeviceInfo, BregaSyncEventFrame, BregaSyncIngestSummary, BregaTag, BregaTask,
-    BregaTaskPatch, BregaTimeBlock,
+    BregaArea, BregaAreaPatch, BregaFocusSession, BregaHabit, BregaHabitEntry, BregaHabitStatus,
+    BregaNewArea, BregaNewFocusSession, BregaNewHabit, BregaNewProject, BregaNewTask,
+    BregaNewTimeBlock, BregaPairingAcceptorInfo, BregaPairingInvite, BregaProject,
+    BregaSyncConflict, BregaSyncDeviceInfo, BregaSyncEventFrame, BregaSyncIngestSummary, BregaTag,
+    BregaTask, BregaTaskPatch, BregaTimeBlock,
 };
 
 // ── Top-level constructors ───────────────────────────────────────────
@@ -852,6 +852,51 @@ impl Workspace {
             )
             .map(Into::into)
             .map_err(Into::into)
+        })
+    }
+
+    /// Every active habit as of the local day `today` (`YYYY-MM-DD`, the
+    /// device's calendar date): done today, current and best streak.
+    pub fn habit_overview(&self, today: String) -> Result<Vec<BregaHabitStatus>, BregaError> {
+        let today = crate::planning::parse_date("today", &today)?;
+        with_vault!(self, |conn| {
+            brega_storage::repo::habit_repo::status_all(conn, today)
+                .map(|v| v.into_iter().map(Into::into).collect())
+                .map_err(Into::into)
+        })
+    }
+
+    /// One habit as of the local day `today` (`YYYY-MM-DD`).
+    pub fn habit_status(&self, sid: u32, today: String) -> Result<BregaHabitStatus, BregaError> {
+        let today = crate::planning::parse_date("today", &today)?;
+        with_vault!(self, |conn| {
+            brega_storage::repo::habit_repo::status(conn, sid, today)
+                .map(Into::into)
+                .map_err(Into::into)
+        })
+    }
+
+    /// Mark a daily habit done on `day` (`YYYY-MM-DD`, the device's local
+    /// date). Once per day: logging a day already done changes nothing.
+    pub fn log_habit_day(&self, sid: u32, day: String) -> Result<BregaHabitStatus, BregaError> {
+        let day = crate::planning::parse_date("day", &day)?;
+        let now = time::OffsetDateTime::now_utc();
+        with_vault!(self, |conn| {
+            brega_storage::repo::habit_repo::log_day(conn, sid, day, now)
+                .map(Into::into)
+                .map_err(Into::into)
+        })
+    }
+
+    /// Undo `day` (`YYYY-MM-DD`): the habit is no longer done that day,
+    /// whether it was logged by hand or by focus.
+    pub fn undo_habit_day(&self, sid: u32, day: String) -> Result<BregaHabitStatus, BregaError> {
+        let day = crate::planning::parse_date("day", &day)?;
+        let now = time::OffsetDateTime::now_utc();
+        with_vault!(self, |conn| {
+            brega_storage::repo::habit_repo::undo_day(conn, sid, day, now)
+                .map(Into::into)
+                .map_err(Into::into)
         })
     }
 

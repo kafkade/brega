@@ -1,6 +1,6 @@
 //! Habit domain model per architecture §2.2.
 
-use time::OffsetDateTime;
+use time::{Date, OffsetDateTime};
 use uuid::Uuid;
 
 /// Direction of the habit.
@@ -125,10 +125,11 @@ impl Habit {
         self.focus_credit && self.archived_at.is_none() && !self.is_break()
     }
 
-    /// Id of the focus-credit entry for `day` (the local calendar day), so
-    /// focus logs a habit at most once a day, the same on every device.
+    /// Id of the entry that marks the habit done on `day` (a local calendar
+    /// day). Logging by hand and focus credit share it, so a day is logged at
+    /// most once, with the same id on every device (sync keeps one row).
     #[must_use]
-    pub fn focus_credit_entry_id(&self, day: time::Date) -> Uuid {
+    pub fn day_entry_id(&self, day: time::Date) -> Uuid {
         let mut name = Vec::with_capacity(26);
         name.extend_from_slice(self.id.as_bytes());
         name.extend_from_slice(b"focus");
@@ -139,16 +140,7 @@ impl Habit {
     /// Return the display name of the habit's current level.
     #[must_use]
     pub const fn level_name(&self) -> &'static str {
-        match self.level {
-            1 => "Spark",
-            2 => "Starter",
-            3 => "Established",
-            4 => "Steady",
-            5 => "Anchored",
-            6 => "Identity",
-            7.. => "Embodied",
-            _ => "Unknown",
-        }
+        level_title(self.level)
     }
 
     /// Whether this is a break-bad-habit.
@@ -301,6 +293,130 @@ pub struct HabitEntry {
     pub source: String,
     /// When the log row was created.
     pub created_at: OffsetDateTime,
+    /// The local calendar day the entry counts for, fixed when it was
+    /// logged; `None` for entries written before days were recorded.
+    pub local_date: Option<Date>,
+}
+
+/// The local calendar day `entry` counts for.
+///
+/// Entries without a recorded day count for their UTC date, except focus
+/// credit written before days were recorded, whose id still encodes the
+/// local day it was logged for.
+#[must_use]
+pub fn entry_day(habit: &Habit, entry: &HabitEntry) -> Date {
+    if let Some(day) = entry.local_date {
+        return day;
+    }
+    let utc = entry.occurred_at.to_offset(time::UtcOffset::UTC).date();
+    [utc.previous_day(), Some(utc), utc.next_day()]
+        .into_iter()
+        .flatten()
+        .find(|d| habit.day_entry_id(*d) == entry.id)
+        .unwrap_or(utc)
+}
+
+/// Display name of a level.
+#[must_use]
+pub const fn level_title(level: u32) -> &'static str {
+    match level {
+        1 => "Spark",
+        2 => "Starter",
+        3 => "Established",
+        4 => "Steady",
+        5 => "Anchored",
+        6 => "Identity",
+        7.. => "Embodied",
+        _ => "Unknown",
+    }
+}
+
+/// XP needed for each level, starting at level 1.
+pub const LEVEL_THRESHOLDS: [u32; 7] = [0, 5, 13, 34, 89, 233, 610];
+
+/// The level reached with `xp`.
+#[must_use]
+pub fn level_for_xp(xp: u32) -> u32 {
+    let reached = LEVEL_THRESHOLDS.iter().filter(|t| xp >= **t).count();
+    u32::try_from(reached).unwrap_or(7).max(1)
+}
+
+/// A habit as of one local day, for display (R-06).
+#[derive(Clone, Debug)]
+pub struct HabitStatus {
+    /// The habit.
+    pub habit: Habit,
+    /// A daily habit to build: its figures are derived from its entries.
+    /// Other habits (break or non-daily) show their stored figures.
+    pub derived: bool,
+    /// Derived and active: it can be logged by day.
+    pub trackable: bool,
+    /// Logged on `today`.
+    pub done_today: bool,
+    /// Current streak in days.
+    pub current_streak: u32,
+    /// Best streak in days.
+    pub best_streak: u32,
+    /// Distinct days logged (the habit's XP).
+    pub days_done: u32,
+    /// Level from `days_done`.
+    pub level: u32,
+}
+
+/// Compute a habit's status on `today` from its entries and grace days.
+///
+/// For daily habits to build, everything is derived from the entries, so it
+/// is right after sync merges entries from several devices: each distinct
+/// day logged is one XP, grace days keep a streak going without counting as
+/// done, and slips don't count.
+#[must_use]
+pub fn habit_status(
+    habit: Habit,
+    entries: &[HabitEntry],
+    skips: &[HabitSkip],
+    today: Date,
+) -> HabitStatus {
+    let daily = matches!(
+        crate::domain::cadence::ParsedCadence::from_json(&habit.cadence),
+        Some(crate::domain::cadence::ParsedCadence::Daily)
+    );
+    let derived = daily && !habit.is_break();
+    let trackable = derived && habit.archived_at.is_none();
+    if !derived {
+        return HabitStatus {
+            derived,
+            trackable,
+            done_today: false,
+            current_streak: habit.streak_current,
+            best_streak: habit.streak_best,
+            days_done: habit.xp,
+            level: habit.level,
+            habit,
+        };
+    }
+    let done: std::collections::BTreeSet<Date> = entries
+        .iter()
+        .filter(|e| !e.slip)
+        .map(|e| entry_day(&habit, e))
+        .collect();
+    let mut kept = done.clone();
+    kept.extend(
+        skips
+            .iter()
+            .filter_map(|s| crate::domain::reschedule::slot_date(&s.date)),
+    );
+    let streak = crate::domain::streak::daily_streak(&kept, today);
+    let days_done = u32::try_from(done.len()).unwrap_or(u32::MAX);
+    HabitStatus {
+        derived,
+        trackable,
+        done_today: done.contains(&today),
+        current_streak: streak.current,
+        best_streak: streak.best,
+        days_done,
+        level: level_for_xp(days_done),
+        habit,
+    }
 }
 
 /// A skip or freeze day recorded for a habit.
@@ -322,9 +438,135 @@ pub struct HabitSkip {
 
 #[cfg(test)]
 mod tests {
-    use super::{Habit, HabitDirection};
-    use time::OffsetDateTime;
+    use super::{
+        Habit, HabitDirection, HabitEntry, HabitSkip, entry_day, habit_status, level_for_xp,
+    };
+    use time::macros::{date, datetime};
+    use time::{Date, OffsetDateTime};
     use uuid::Uuid;
+
+    fn daily(direction: HabitDirection) -> Habit {
+        Habit {
+            id: Uuid::now_v7(),
+            sid: 1,
+            title: String::from("Read"),
+            identity: None,
+            cue: None,
+            craving: None,
+            response: None,
+            reward: None,
+            direction,
+            cadence: String::from("\"daily\""),
+            minimum: String::from("\"boolean\""),
+            stack_after: None,
+            stack_delay_s: 0,
+            area_id: None,
+            project_id: None,
+            level: 1,
+            xp: 0,
+            streak_current: 9,
+            streak_best: 9,
+            created_at: OffsetDateTime::UNIX_EPOCH,
+            modified_at: OffsetDateTime::UNIX_EPOCH,
+            archived_at: None,
+            focus_credit: false,
+        }
+    }
+
+    fn entry(habit: &Habit, at: OffsetDateTime, local_date: Option<Date>) -> HabitEntry {
+        HabitEntry {
+            id: Uuid::now_v7(),
+            habit_id: habit.id,
+            occurred_at: at,
+            amount: "true".into(),
+            notes: None,
+            slip: false,
+            source: "apple".into(),
+            created_at: at,
+            local_date,
+        }
+    }
+
+    #[test]
+    fn an_entry_counts_for_the_day_it_was_logged_in_any_later_zone() {
+        let h = daily(HabitDirection::Build);
+        // 23:30 in New York on 1 March is 04:30 UTC on 2 March.
+        let late = entry(
+            &h,
+            datetime!(2026-03-02 4:30 UTC),
+            Some(date!(2026 - 03 - 01)),
+        );
+        assert_eq!(entry_day(&h, &late), date!(2026 - 03 - 01));
+        // Before days were recorded: the UTC date, stable on every device.
+        let legacy = entry(&h, datetime!(2026-03-02 4:30 UTC), None);
+        assert_eq!(entry_day(&h, &legacy), date!(2026 - 03 - 02));
+        // Legacy focus credit keeps the local day its id was made for.
+        let mut focus = legacy;
+        focus.id = h.day_entry_id(date!(2026 - 03 - 01));
+        assert_eq!(entry_day(&h, &focus), date!(2026 - 03 - 01));
+    }
+
+    #[test]
+    fn status_derives_streaks_and_xp_from_distinct_days() {
+        let h = daily(HabitDirection::Build);
+        let at = datetime!(2026-03-01 12:00 UTC);
+        let mut slip = entry(&h, at, Some(date!(2026 - 03 - 03)));
+        slip.slip = true;
+        let entries = [
+            entry(&h, at, Some(date!(2026 - 03 - 01))),
+            // The same day from a second device: one day, one XP.
+            entry(&h, at, Some(date!(2026 - 03 - 01))),
+            entry(&h, at, Some(date!(2026 - 03 - 02))),
+            slip,
+        ];
+        let grace = HabitSkip {
+            id: Uuid::now_v7(),
+            habit_id: h.id,
+            date: "2026-03-03".into(),
+            kind: "freeze".into(),
+            reason: None,
+            created_at: at,
+        };
+        let habit_id = h.id;
+        let s = habit_status(
+            h,
+            &entries,
+            std::slice::from_ref(&grace),
+            date!(2026 - 03 - 03),
+        );
+        assert!(s.trackable);
+        assert!(!s.done_today, "a grace day keeps the streak but isn't done");
+        assert_eq!((s.current_streak, s.best_streak), (3, 3));
+        assert_eq!(s.days_done, 2);
+        assert_eq!(s.level, 1);
+
+        // Other habits show their stored figures.
+        let other = habit_status(
+            daily(HabitDirection::Break),
+            &entries,
+            &[],
+            date!(2026 - 03 - 03),
+        );
+        assert!(!other.derived && !other.trackable);
+        assert_eq!(other.current_streak, 9);
+
+        // Archived: no longer logged, but its history counts the same.
+        let mut archived = daily(HabitDirection::Build);
+        archived.id = habit_id;
+        archived.archived_at = Some(at);
+        let a = habit_status(archived, &entries, &[], date!(2026 - 03 - 02));
+        assert!(a.derived && !a.trackable);
+        assert_eq!((a.best_streak, a.days_done), (2, 2));
+    }
+
+    #[test]
+    fn levels_follow_the_thresholds() {
+        assert_eq!(level_for_xp(0), 1);
+        assert_eq!(level_for_xp(4), 1);
+        assert_eq!(level_for_xp(5), 2);
+        assert_eq!(level_for_xp(610), 7);
+        assert_eq!(level_for_xp(u32::MAX), 7);
+    }
 
     #[test]
     fn direction_roundtrip() {

@@ -222,6 +222,22 @@ extension BregaHabit {
     }
 }
 
+extension BregaHabitStatus {
+    /// The habit as of `day`: streaks, XP, and level derived by the core.
+    func asModel(day: Day) -> HabitItem {
+        var item = habit.asModel
+        item.trackable = trackable
+        item.doneToday = doneToday
+        item.streakCurrent = currentStreak
+        item.streakBest = bestStreak
+        item.xp = daysDone
+        item.level = level
+        item.levelName = levelName
+        item.day = day
+        return item
+    }
+}
+
 extension BregaHabitEntry {
     var asModel: HabitEntryItem {
         HabitEntryItem(

@@ -493,6 +493,26 @@ public final class BregaWorkspace: @unchecked Sendable {
         try await perform { try $0.archiveHabit(sid: sid) }
     }
 
+    /// Every active habit as of the local day `today` (`YYYY-MM-DD`).
+    public func habitOverview(today: String) async throws -> [BregaHabitStatus] {
+        try await perform { try $0.habitOverview(today: today) }
+    }
+
+    /// One habit as of the local day `today` (`YYYY-MM-DD`).
+    public func habitStatus(sid: UInt32, today: String) async throws -> BregaHabitStatus {
+        try await perform { try $0.habitStatus(sid: sid, today: today) }
+    }
+
+    /// Mark a daily habit done on the local day `day` (once per day).
+    public func logHabitDay(sid: UInt32, day: String) async throws -> BregaHabitStatus {
+        try await perform { try $0.logHabitDay(sid: sid, day: day) }
+    }
+
+    /// Undo the local day `day` for a habit.
+    public func undoHabitDay(sid: UInt32, day: String) async throws -> BregaHabitStatus {
+        try await perform { try $0.undoHabitDay(sid: sid, day: day) }
+    }
+
     /// Opt a habit to build in or out of focus credit (at most once a day).
     public func setHabitFocusCredit(sid: UInt32, enabled: Bool) async throws -> BregaHabit {
         try await perform { try $0.setHabitFocusCredit(sid: sid, enabled: enabled) }

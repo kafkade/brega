@@ -353,6 +353,13 @@ final class BregaSwiftTests: XCTestCase {
         XCTAssertFalse(entry.slip)
         XCTAssertEqual(entry.notes, "Great session")
 
+        let today = ISO8601DateFormatter.string(from: Date(), timeZone: .current, formatOptions: [.withFullDate])
+        let status = try await ws.logHabitDay(sid: habit.sid, day: today)
+        XCTAssertTrue(status.doneToday)
+        XCTAssertEqual(status.currentStreak, 1)
+        let overview = try await ws.habitOverview(today: today)
+        XCTAssertEqual(overview.first?.daysDone, 1, "the earlier log and today's are one day")
+
         try await ws.archiveHabit(sid: habit.sid)
         let remaining = try await ws.listHabits()
         XCTAssertTrue(remaining.isEmpty)
