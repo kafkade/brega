@@ -19,6 +19,7 @@ pub mod report;
 pub mod reschedule;
 pub mod review;
 pub mod sid;
+pub mod streak;
 pub mod tag;
 pub mod task;
 pub mod time_block;

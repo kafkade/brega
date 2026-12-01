@@ -365,6 +365,10 @@ pub struct BregaHabitEntry {
     pub source: String,
     /// Creation timestamp (RFC 3339).
     pub created_at: String,
+    /// The local day the entry counts for (`YYYY-MM-DD`); `None` for
+    /// entries logged before days were recorded.
+    #[uniffi(default = None)]
+    pub local_date: Option<String>,
 }
 
 /// Local sync/device metadata needed by platform transports.
@@ -655,4 +659,26 @@ pub struct BregaNewHabit {
     pub area_id: Option<String>,
     /// Project UUID.
     pub project_id: Option<String>,
+}
+
+/// A habit as of one local day (R-06).
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct BregaHabitStatus {
+    /// The habit.
+    pub habit: BregaHabit,
+    /// An active daily habit to build: log it by day. Other habits (from
+    /// the CLI) show their stored figures.
+    pub trackable: bool,
+    /// Logged on the day asked about.
+    pub done_today: bool,
+    /// Current streak, days (alive through the day after the last one).
+    pub current_streak: u32,
+    /// Best streak, days.
+    pub best_streak: u32,
+    /// Distinct days logged (the habit's XP).
+    pub days_done: u32,
+    /// Level from `days_done`.
+    pub level: u32,
+    /// Display name of `level`.
+    pub level_name: String,
 }

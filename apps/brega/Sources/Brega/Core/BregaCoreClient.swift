@@ -254,10 +254,26 @@ actor BregaCoreClient: CoreClient {
 
     // MARK: - Habits
 
-    func listHabits() async throws -> [HabitItem] {
-        let items = try await workspace.listHabits().map(\.asModel)
+    func listHabits(on day: Day) async throws -> [HabitItem] {
+        let items = try await workspace.habitOverview(today: day.description).map { $0.asModel(day: day) }
         cache(habits: items)
         return items
+    }
+
+    func habit(id: String, on day: Day) async throws -> HabitItem? {
+        let sid: UInt32
+        do {
+            sid = try await resolveHabitSid(id)
+        } catch ClientError.habitNotFound {
+            return nil
+        }
+        do {
+            return try await workspace.habitStatus(sid: sid, today: day.description).asModel(day: day)
+        } catch BregaError.NotFound {
+            // Deleted since it was cached (e.g. on another device).
+            habitSidById[id] = nil
+            return nil
+        }
     }
 
     func addHabit(title: String, identity: String?) async throws -> HabitItem {
@@ -281,14 +297,19 @@ actor BregaCoreClient: CoreClient {
         return item
     }
 
-    func logHabit(id: String, notes: String?) async throws -> HabitEntryItem {
+    func logHabit(id: String, day: Day) async throws -> HabitItem {
         let sid = try await resolveHabitSid(id)
-        return try await workspace.logHabit(
-            habitSid: sid,
-            amount: BregaDefaults.booleanAmount,
-            notes: notes,
-            slip: false
-        ).asModel
+        return try await workspace.logHabitDay(sid: sid, day: day.description).asModel(day: day)
+    }
+
+    func undoHabit(id: String, day: Day) async throws -> HabitItem {
+        let sid = try await resolveHabitSid(id)
+        return try await workspace.undoHabitDay(sid: sid, day: day.description).asModel(day: day)
+    }
+
+    func archiveHabit(id: String) async throws {
+        let sid = try await resolveHabitSid(id)
+        try await workspace.archiveHabit(sid: sid)
     }
 
     func setHabitFocusCredit(id: String, enabled: Bool) async throws -> HabitItem {

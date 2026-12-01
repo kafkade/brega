@@ -41,9 +41,12 @@ struct LockedCoreClient: CoreClient {
     func updateTimeZone() async throws { throw CoreClientError.vaultLocked }
     func setHabitFocusCredit(id: String, enabled: Bool) async throws -> HabitItem { throw CoreClientError.vaultLocked }
 
-    func listHabits() async throws -> [HabitItem] { throw CoreClientError.vaultLocked }
+    func listHabits(on day: Day) async throws -> [HabitItem] { throw CoreClientError.vaultLocked }
+    func habit(id: String, on day: Day) async throws -> HabitItem? { throw CoreClientError.vaultLocked }
     func addHabit(title: String, identity: String?) async throws -> HabitItem { throw CoreClientError.vaultLocked }
-    func logHabit(id: String, notes: String?) async throws -> HabitEntryItem { throw CoreClientError.vaultLocked }
+    func logHabit(id: String, day: Day) async throws -> HabitItem { throw CoreClientError.vaultLocked }
+    func undoHabit(id: String, day: Day) async throws -> HabitItem { throw CoreClientError.vaultLocked }
+    func archiveHabit(id: String) async throws { throw CoreClientError.vaultLocked }
 
     func vaultPath() -> String { "" }
 }

@@ -354,6 +354,22 @@ impl From<HabitEntry> for BregaHabitEntry {
             slip: e.slip,
             source: e.source,
             created_at: format_ts(e.created_at),
+            local_date: e.local_date.map(|d| d.to_string()),
+        }
+    }
+}
+
+impl From<brega_core::domain::habit::HabitStatus> for crate::types::BregaHabitStatus {
+    fn from(s: brega_core::domain::habit::HabitStatus) -> Self {
+        Self {
+            trackable: s.trackable,
+            done_today: s.done_today,
+            current_streak: s.current_streak,
+            best_streak: s.best_streak,
+            days_done: s.days_done,
+            level: s.level,
+            level_name: brega_core::domain::habit::level_title(s.level).to_owned(),
+            habit: s.habit.into(),
         }
     }
 }

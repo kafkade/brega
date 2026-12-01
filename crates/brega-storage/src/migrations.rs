@@ -127,6 +127,11 @@ pub const ALL: &[Migration] = &[
         name: "focus_clock",
         sql: include_str!("migrations/0020_focus_clock.sql"),
     },
+    Migration {
+        version: 21,
+        name: "habit_entry_day",
+        sql: include_str!("migrations/0021_habit_entry_day.sql"),
+    },
 ];
 
 /// Compute the sha-256 hex digest of `sql`.
@@ -263,7 +268,7 @@ mod tests {
         let focus_before = dump(&conn, "SELECT * FROM focus_sessions");
         let habits_before = dump(&conn, "SELECT * FROM habits");
 
-        assert_eq!(migrate(&mut conn).expect("migrate"), 20);
+        assert_eq!(migrate(&mut conn).expect("migrate"), 21);
 
         // New columns are appended and NULL, so sync sees no change (R-13).
         let focus_after = dump(&conn, "SELECT * FROM focus_sessions");
@@ -293,7 +298,7 @@ mod tests {
         let tasks_before = dump(&conn, "SELECT * FROM tasks");
         let areas_before = dump(&conn, "SELECT * FROM areas");
 
-        assert_eq!(migrate(&mut conn).expect("migrate"), 20);
+        assert_eq!(migrate(&mut conn).expect("migrate"), 21);
 
         let tasks_after = dump(
             &conn,

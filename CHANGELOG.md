@@ -62,6 +62,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   versa, so no minute counts twice, and completing a task stops its timer and
   focus. A habit to build can opt in to "Focus sessions count toward this
   habit": any focus time then logs it for the day, at most once a day.
+- **Habits in the app** (#239, R-06): add a daily habit (with an optional
+  identity line), check it off for today, and tap again to undo. Each habit
+  shows its current and best streak; a streak stays alive until the end of
+  the day after the last one done. Archive a habit from its row or details;
+  its history is kept. A day counts once however it was logged (by hand,
+  by focus, or on another device), and it is the local day you logged it on,
+  so streaks stay right across midnight, daylight saving time, and travel.
 
 ### Changed
 
@@ -81,6 +88,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Habit streaks** (#239): streaks no longer use UTC days (a late-evening
+  log could count for the next day), drop to 0 as soon as a day is missed
+  instead of at the next log, and logging the same habit twice in a day no
+  longer counts twice.
 - **Focus logs actual time** (#237): a focus interval no longer logs its full
   planned length when finished early (it logs the time actually focused), and
   pausing a break resumes the break instead of starting a new interval.

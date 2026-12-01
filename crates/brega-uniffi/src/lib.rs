@@ -551,6 +551,50 @@ mod tests {
     }
 
     #[test]
+    fn habits_log_once_a_day_and_undo() {
+        let (_dir, ws) = temp_workspace();
+        let habit = ws
+            .add_habit(BregaNewHabit {
+                title: "read".into(),
+                identity: None,
+                cue: None,
+                craving: None,
+                response: None,
+                reward: None,
+                direction: BregaHabitDirection::Build,
+                cadence: r#""daily""#.into(),
+                minimum: r#""boolean""#.into(),
+                stack_after: None,
+                stack_delay_s: 0,
+                area_id: None,
+                project_id: None,
+            })
+            .expect("habit");
+        let today = time::OffsetDateTime::now_utc().date().to_string();
+        let first = ws.log_habit_day(habit.sid, today.clone()).expect("log");
+        let again = ws
+            .log_habit_day(habit.sid, today.clone())
+            .expect("log again");
+        assert!(first.trackable && again.done_today);
+        assert_eq!((again.current_streak, again.days_done), (1, 1));
+        let overview = ws.habit_overview(today.clone()).expect("overview");
+        assert_eq!(overview.len(), 1);
+        assert!(overview[0].done_today);
+
+        let undone = ws.undo_habit_day(habit.sid, today).expect("undo");
+        assert!(!undone.done_today);
+        assert_eq!(undone.current_streak, 0);
+        assert!(matches!(
+            ws.log_habit_day(habit.sid, "2020-01-01".into()),
+            Err(BregaError::InvalidState { .. } | BregaError::InvalidInput { .. })
+        ));
+        assert!(matches!(
+            ws.habit_overview("today".into()),
+            Err(BregaError::InvalidInput { .. })
+        ));
+    }
+
+    #[test]
     fn focus_credits_time_logs_habits_and_stops_with_its_task() {
         let (_dir, ws) = temp_workspace();
         ws.set_utc_offset(9 * 3600).expect("offset");

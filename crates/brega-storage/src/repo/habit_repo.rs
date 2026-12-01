@@ -4,7 +4,8 @@ use std::collections::HashSet;
 
 use brega_core::domain::cadence::ParsedCadence;
 use brega_core::domain::habit::{
-    Habit, HabitDirection, HabitEntry, HabitPatch, HabitSkip, NewHabit,
+    Habit, HabitDirection, HabitEntry, HabitPatch, HabitSkip, HabitStatus, NewHabit, entry_day,
+    habit_status,
 };
 use brega_core::domain::sid::SidKind;
 use rusqlite::{Connection, Row, params};
@@ -20,12 +21,10 @@ use crate::Error;
 use crate::repo::sid_repo;
 
 const SELECT_HABIT_SQL: &str = "SELECT id, sid, title, identity, cue, craving, response, reward, direction, cadence, minimum, stack_after, stack_delay_s, area_id, project_id, level, xp, streak_current, streak_best, created_at, modified_at, archived_at, focus_credit FROM habits";
-const SELECT_HABIT_ENTRY_SQL: &str =
-    "SELECT id, habit_id, occurred_at, amount, notes, slip, source, created_at FROM habit_entries";
+const SELECT_HABIT_ENTRY_SQL: &str = "SELECT id, habit_id, occurred_at, amount, notes, slip, source, created_at, local_date FROM habit_entries";
 const SELECT_HABIT_SKIP_SQL: &str =
     "SELECT id, habit_id, date, kind, reason, created_at FROM habit_skips";
 const XP_PER_SUCCESS: u32 = 1;
-const LEVEL_THRESHOLDS: [u32; 7] = [0, 5, 13, 34, 89, 233, 610];
 
 /// Insert a new habit row and return it.
 ///
@@ -318,26 +317,155 @@ pub fn credit_focus(
         .into_iter()
         .filter(Habit::earns_focus_credit)
     {
-        let done_today = get_entries(conn, habit.sid)?
-            .iter()
-            .any(|e| !e.slip && e.occurred_at.to_offset(offset).date() == day);
-        if done_today {
-            continue;
-        }
-        let id = habit.focus_credit_entry_id(day);
-        let at_text = format_timestamp(at)?;
-        let inserted = conn.execute(
-            "INSERT INTO habit_entries (id, habit_id, occurred_at, amount, notes, slip, source, created_at)
-             VALUES (?1, ?2, ?3, 'true', NULL, 0, 'timer', ?4)
-             ON CONFLICT(id) DO NOTHING",
-            params![uuid_to_blob(id), uuid_to_blob(habit.id), at_text, at_text],
-        )?;
-        if inserted == 1 {
-            record_progress(conn, &habit, true, at)?;
-            added.extend(get_entry_by_id(conn, id)?);
-        }
+        added.extend(mark_day(conn, &habit, day, at, "timer")?);
     }
     Ok(added)
+}
+
+/// Mark `habit` done on `day` unless it already is (by hand, by focus, or
+/// on another device: the entry id is the habit's id for that day). Returns
+/// the entry added.
+fn mark_day(
+    conn: &Connection,
+    habit: &Habit,
+    day: time::Date,
+    at: OffsetDateTime,
+    source: &str,
+) -> Result<Option<HabitEntry>, Error> {
+    let done = get_entries(conn, habit.sid)?
+        .iter()
+        .any(|e| !e.slip && entry_day(habit, e) == day);
+    if done {
+        return Ok(None);
+    }
+    let id = habit.day_entry_id(day);
+    let at_text = format_timestamp(at)?;
+    let inserted = conn.execute(
+        "INSERT INTO habit_entries (id, habit_id, occurred_at, amount, notes, slip, source, created_at, local_date)
+         VALUES (?1, ?2, ?3, 'true', NULL, 0, ?4, ?3, ?5)
+         ON CONFLICT(id) DO NOTHING",
+        params![
+            uuid_to_blob(id),
+            uuid_to_blob(habit.id),
+            at_text,
+            source,
+            date_to_iso_string(day),
+        ],
+    )?;
+    if inserted == 0 {
+        return Ok(None);
+    }
+    record_progress(conn, habit, true, at)?;
+    get_entry_by_id(conn, id)
+}
+
+/// The habit `sid` as of the local day `today` (see
+/// [`brega_core::domain::habit::habit_status`]).
+///
+/// # Errors
+/// [`crate::Error::NotFound`] if the habit doesn't exist, or read failures.
+pub fn status(conn: &Connection, sid: u32, today: time::Date) -> Result<HabitStatus, Error> {
+    let habit = get_by_sid(conn, sid)?.ok_or(Error::NotFound)?;
+    let entries = get_entries(conn, sid)?;
+    let skips = get_skips(conn, habit.id)?;
+    Ok(habit_status(habit, &entries, &skips, today))
+}
+
+/// Every active habit as of the local day `today`, in creation order.
+///
+/// # Errors
+/// Read failures.
+pub fn status_all(conn: &Connection, today: time::Date) -> Result<Vec<HabitStatus>, Error> {
+    list(conn, false)?
+        .into_iter()
+        .map(|h| status(conn, h.sid, today))
+        .collect()
+}
+
+/// Mark an active daily habit to build done on `day`, the device's local
+/// day, once: logging a day already done changes nothing (R-06).
+///
+/// # Errors
+/// [`crate::Error::NotFound`] if the habit doesn't exist and
+/// [`crate::Error::InvalidState`] for other habits or a `day` that isn't
+/// today anywhere at `now`.
+pub fn log_day(
+    conn: &Connection,
+    sid: u32,
+    day: time::Date,
+    now: OffsetDateTime,
+) -> Result<HabitStatus, Error> {
+    super::in_savepoint(conn, || {
+        let current = status(conn, sid, day)?;
+        if !current.trackable {
+            return Err(Error::InvalidState(
+                "only active daily habits to build are logged by day",
+            ));
+        }
+        check_today(day, now)?;
+        mark_day(conn, &current.habit, day, now, "apple")?;
+        status(conn, sid, day)
+    })
+}
+
+/// Undo `day` for a habit: remove every success logged for that day (by
+/// hand or by focus), so the day is no longer done.
+///
+/// # Errors
+/// As [`log_day`].
+pub fn undo_day(
+    conn: &Connection,
+    sid: u32,
+    day: time::Date,
+    now: OffsetDateTime,
+) -> Result<HabitStatus, Error> {
+    super::in_savepoint(conn, || {
+        let current = status(conn, sid, day)?;
+        if !current.trackable {
+            return Err(Error::InvalidState(
+                "only active daily habits to build are logged by day",
+            ));
+        }
+        check_today(day, now)?;
+        let habit = current.habit;
+        let mut removed = 0_u32;
+        for entry in get_entries(conn, sid)?
+            .iter()
+            .filter(|e| !e.slip && entry_day(&habit, e) == day)
+        {
+            removed += u32::try_from(conn.execute(
+                "DELETE FROM habit_entries WHERE id = ?1",
+                params![uuid_to_blob(entry.id)],
+            )?)
+            .unwrap_or(0);
+        }
+        if removed > 0 {
+            let xp = habit.xp.saturating_sub(removed * XP_PER_SUCCESS);
+            conn.execute(
+                "UPDATE habits SET xp = ?1, level = ?2, modified_at = ?3 WHERE sid = ?4",
+                params![
+                    i64::from(xp),
+                    i64::from(level_for_xp(xp)),
+                    format_timestamp(now)?,
+                    i64::from(sid),
+                ],
+            )?;
+            recalculate_streak(conn, sid)?;
+        }
+        status(conn, sid, day)
+    })
+}
+
+/// `day` must be the local date somewhere on Earth at `now` (UTC offsets
+/// span −12h to +14h), so a stale screen can't log an arbitrary day.
+fn check_today(day: time::Date, now: OffsetDateTime) -> Result<(), Error> {
+    let utc = now.to_offset(time::UtcOffset::UTC).date();
+    let ok = utc.previous_day() == Some(day) || utc == day || utc.next_day() == Some(day);
+    if ok {
+        Ok(())
+    } else {
+        Err(Error::InvalidState("habits can only be logged for today"))
+    }
 }
 
 /// Log an entry for a past date.
@@ -365,8 +493,8 @@ pub fn log_backfill(
     let created_at_text = format_timestamp(OffsetDateTime::now_utc())?;
 
     conn.execute(
-        "INSERT INTO habit_entries (id, habit_id, occurred_at, amount, notes, slip, source, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, 0, 'cli', ?6)",
+        "INSERT INTO habit_entries (id, habit_id, occurred_at, amount, notes, slip, source, created_at, local_date)
+         VALUES (?1, ?2, ?3, ?4, ?5, 0, 'cli', ?6, ?7)",
         params![
             uuid_to_blob(id),
             uuid_to_blob(habit.id),
@@ -374,6 +502,7 @@ pub fn log_backfill(
             amount,
             notes,
             created_at_text,
+            date_to_iso_string(occurred_date),
         ],
     )?;
 
@@ -414,6 +543,23 @@ pub fn recalculate_streak(conn: &Connection, habit_sid: u32) -> Result<Habit, Er
     let habit = get_by_sid(conn, habit_sid)?.ok_or(Error::NotFound)?;
     let entries = get_entries(conn, habit_sid)?;
     let skips = get_skips(conn, habit.id)?;
+    let today = OffsetDateTime::now_utc().date();
+    let derived = habit_status(habit.clone(), &entries, &skips, today);
+    if derived.derived {
+        // Daily habits to build: the app's rule (local days), stored for
+        // readers of these columns (the CLI).
+        let best = derived.best_streak.max(habit.streak_best);
+        conn.execute(
+            "UPDATE habits SET streak_current = ?1, streak_best = ?2, modified_at = ?3 WHERE sid = ?4",
+            params![
+                i64::from(derived.current_streak),
+                i64::from(best),
+                format_timestamp(OffsetDateTime::now_utc())?,
+                i64::from(habit_sid),
+            ],
+        )?;
+        return get_by_sid(conn, habit_sid)?.ok_or(Error::NotFound);
+    }
     let cadence = ParsedCadence::from_json(&habit.cadence);
     let entry_dates: HashSet<_> = entries
         .iter()
@@ -590,13 +736,7 @@ fn resolve_stack_after_sid(
 }
 
 fn level_for_xp(xp: u32) -> u32 {
-    let mut level = 1_u32;
-    for (index, threshold) in LEVEL_THRESHOLDS.iter().enumerate() {
-        if xp >= *threshold {
-            level = u32::try_from(index + 1).unwrap_or(7);
-        }
-    }
-    level
+    brega_core::domain::habit::level_for_xp(xp)
 }
 
 fn parse_habit_direction(raw: &str) -> Result<HabitDirection, Error> {
@@ -631,6 +771,11 @@ fn read_habit_entry_row(row: &Row<'_>) -> Result<HabitEntry, Error> {
         slip: parse_bool(slip_raw)?,
         source: row.get("source")?,
         created_at: parse_timestamp(&row.get::<_, String>("created_at")?)?,
+        local_date: row
+            .get::<_, Option<String>>("local_date")?
+            .as_deref()
+            .filter(|d| d.len() == 10)
+            .and_then(brega_core::domain::reschedule::slot_date),
     })
 }
 
@@ -736,10 +881,105 @@ mod tests {
     use time::OffsetDateTime;
 
     use super::{
-        add_skip, archive, date_to_iso_string, delete, get_by_sid, get_entries, get_skips,
-        get_stacked_habits, insert, log_backfill, log_entry, update,
+        add_skip, archive, credit_focus, date_to_iso_string, delete, get_by_sid, get_entries,
+        get_skips, get_stacked_habits, insert, log_backfill, log_day, log_entry, set_focus_credit,
+        status, undo_day, update,
     };
+    use crate::Error;
     use crate::migrations;
+    use time::macros::{date, datetime};
+
+    #[test]
+    fn a_day_is_logged_once_and_streaks_follow_local_days() {
+        let conn = test_conn();
+        let sid = insert(&conn, &new_habit("read")).unwrap().sid;
+        // In Tokyo (+9): 23:30 UTC on 1 March is already 2 March.
+        let now = datetime!(2026-03-01 23:30 UTC);
+        let s = log_day(&conn, sid, date!(2026 - 03 - 02), now).unwrap();
+        let again = log_day(&conn, sid, date!(2026 - 03 - 02), now).unwrap();
+        assert_eq!(get_entries(&conn, sid).unwrap().len(), 1, "once per day");
+        assert!(s.done_today && again.done_today);
+        assert_eq!(again.days_done, 1);
+        assert_eq!(get_by_sid(&conn, sid).unwrap().unwrap().xp, 1);
+        assert_eq!(
+            get_entries(&conn, sid).unwrap()[0].local_date,
+            Some(date!(2026 - 03 - 02))
+        );
+
+        let next = log_day(
+            &conn,
+            sid,
+            date!(2026 - 03 - 03),
+            now + time::Duration::days(1),
+        )
+        .unwrap();
+        assert_eq!((next.current_streak, next.best_streak), (2, 2));
+        // The next morning, before logging: still alive. A day later: broken.
+        assert_eq!(
+            status(&conn, sid, date!(2026 - 03 - 04))
+                .unwrap()
+                .current_streak,
+            2
+        );
+        let broken = status(&conn, sid, date!(2026 - 03 - 05)).unwrap();
+        assert_eq!((broken.current_streak, broken.best_streak), (0, 2));
+    }
+
+    #[test]
+    fn undo_clears_the_day_including_focus_credit() {
+        let conn = test_conn();
+        let sid = insert(&conn, &new_habit("deep work")).unwrap().sid;
+        set_focus_credit(&conn, sid, true).unwrap();
+        let now = datetime!(2026-03-02 15:00 UTC);
+        credit_focus(&conn, now, time::UtcOffset::UTC).unwrap();
+        // Logging by hand the same day adds nothing: one entry per day.
+        log_day(&conn, sid, date!(2026 - 03 - 02), now).unwrap();
+        assert_eq!(get_entries(&conn, sid).unwrap().len(), 1);
+
+        let s = undo_day(&conn, sid, date!(2026 - 03 - 02), now).unwrap();
+        assert!(!s.done_today);
+        assert_eq!(s.days_done, 0);
+        assert!(get_entries(&conn, sid).unwrap().is_empty());
+        assert_eq!(get_by_sid(&conn, sid).unwrap().unwrap().xp, 0);
+    }
+
+    #[test]
+    fn only_today_of_a_daily_build_habit_can_be_logged() {
+        let conn = test_conn();
+        let sid = insert(&conn, &new_habit("read")).unwrap().sid;
+        let now = datetime!(2026-03-02 12:00 UTC);
+        assert!(matches!(
+            log_day(&conn, sid, date!(2026 - 02 - 20), now),
+            Err(Error::InvalidState(_))
+        ));
+        let mut breaking = new_habit("snacks");
+        breaking.direction = HabitDirection::Break;
+        let breaking = insert(&conn, &breaking).unwrap().sid;
+        assert!(matches!(
+            log_day(&conn, breaking, date!(2026 - 03 - 02), now),
+            Err(Error::InvalidState(_))
+        ));
+        archive(&conn, sid).unwrap();
+        assert!(log_day(&conn, sid, date!(2026 - 03 - 02), now).is_err());
+    }
+
+    #[test]
+    fn entries_without_a_day_count_for_their_utc_date() {
+        let conn = test_conn();
+        let habit = insert(&conn, &new_habit("read")).unwrap();
+        conn.execute(
+            "INSERT INTO habit_entries (id, habit_id, occurred_at, amount, slip, source, created_at)
+             VALUES (x'0123456789abcdef0123456789abcdef', ?1, '2026-03-02T04:30:00.000000000Z',
+                     'true', 0, 'cli', '2026-03-02T04:30:00.000000000Z')",
+            [habit.id.as_bytes().to_vec()],
+        )
+        .unwrap();
+        assert!(
+            status(&conn, habit.sid, date!(2026 - 03 - 02))
+                .unwrap()
+                .done_today
+        );
+    }
 
     fn test_conn() -> Connection {
         let mut conn = Connection::open_in_memory().expect("open in-memory db");

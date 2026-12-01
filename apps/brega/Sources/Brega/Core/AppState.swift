@@ -48,6 +48,10 @@ final class AppState {
     /// Bumped after any data change so open lists reload.
     private(set) var dataVersion = 0
 
+    /// The device's local calendar day, for habits. Updated when the app
+    /// becomes active, at midnight, and when the time zone changes.
+    private(set) var today = Day.today()
+
     /// Record that data changed: open lists reload, and focus alerts follow
     /// the session (e.g. completing a task that stopped its focus).
     func dataDidChange() {
@@ -140,6 +144,7 @@ final class AppState {
     /// The app came to the front (or was unlocked): pick up the time zone,
     /// reconcile focus, and reload what's on screen.
     func becameActive() async {
+        today = .today()
         guard phase == .unlocked else { return }
         try? await client.updateTimeZone()
         await refreshFocus()

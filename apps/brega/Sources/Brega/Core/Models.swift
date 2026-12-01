@@ -216,6 +216,13 @@ struct HabitItem: Identifiable, Hashable, Sendable {
     var archivedAt: Date?
     /// Whether focus time logs this habit (at most once a day).
     var focusCredit = false
+    /// An active daily habit to build, logged by day. Others (made in the
+    /// CLI) only show their figures.
+    var trackable = false
+    /// Done on `day`.
+    var doneToday = false
+    /// The local day the figures are for; logging and undo target it.
+    var day: Day?
 }
 
 struct HabitEntryItem: Identifiable, Sendable {

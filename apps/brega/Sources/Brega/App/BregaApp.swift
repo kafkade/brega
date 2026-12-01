@@ -54,6 +54,13 @@ private struct RootSceneView: View {
         .onOpenURL { url in
             handleDeepLink(url)
         }
+        // A new local day or time zone: habits' "today" and streaks change.
+        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in
+            Task { await appState.becameActive() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .NSSystemTimeZoneDidChange)) { _ in
+            Task { await appState.becameActive() }
+        }
         .onChange(of: scenePhase) { _, phase in
             // Pick up keys or vaults that changed while in the background.
             guard phase == .active else { return }
