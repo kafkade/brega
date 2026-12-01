@@ -368,9 +368,24 @@ public final class BregaWorkspace: @unchecked Sendable {
 
     // MARK: - Time blocks
 
-    /// Start a new time-tracking block.
+    /// Start a running timer. Any running timer is stopped first, so at
+    /// most one runs.
     public func startTimer(_ input: BregaNewTimeBlock) async throws -> BregaTimeBlock {
         try await perform { try $0.startTimer(input: input) }
+    }
+
+    /// Tracked time per task, per area, and overall in `window`. Build it
+    /// with ``BregaTimeWindow/day(containing:calendar:)`` or
+    /// ``BregaTimeWindow/week(containing:calendar:)``.
+    public func timeTotals(_ window: BregaTimeWindow) async throws -> BregaTimeTotals {
+        try await perform { try $0.timeTotals(window: window) }
+    }
+
+    /// All time tracked on a task, a running timer counting up to `now`.
+    public func taskTrackedSeconds(taskSid: UInt32, now: Date = Date()) async throws -> UInt64 {
+        let instant = ISO8601DateFormatter()
+        instant.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return try await perform { try $0.taskTrackedSeconds(taskSid: taskSid, now: instant.string(from: now)) }
     }
 
     /// Stop the time block with the given short ID.

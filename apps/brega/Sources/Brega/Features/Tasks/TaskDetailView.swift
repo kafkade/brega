@@ -14,6 +14,9 @@ struct TaskDetailView: View {
     @State private var confirmDelete = false
     @State private var error: String?
     @State private var notFound = false
+    @State private var tracked: TimeInterval = 0
+    /// Whether the running timer is on this task.
+    @State private var timerRunningHere = false
 
     var body: some View {
         Group {
@@ -50,6 +53,18 @@ struct TaskDetailView: View {
                 LabeledContent("Estimate", value: task.estimateMinutes.map(DurationText.format) ?? "None")
                     .accessibilityIdentifier("detailEstimate")
                 LabeledContent("Priority", value: task.priority?.rawValue.capitalized ?? "None")
+            }
+
+            Section("Time") {
+                LabeledContent("Tracked", value: TimeText.total(tracked))
+                    .accessibilityIdentifier("detailTracked")
+                Button {
+                    toggleTimer(task)
+                } label: {
+                    Label(timerRunningHere ? "Stop Timer" : "Start Timer",
+                          systemImage: timerRunningHere ? "stop.circle" : "play.circle")
+                }
+                .accessibilityIdentifier("detailTimer")
             }
 
             Section {
@@ -106,6 +121,9 @@ struct TaskDetailView: View {
             } else {
                 areaName = nil
             }
+            // Time is secondary: a failure here shouldn't hide the task.
+            tracked = (try? await appState.client.trackedTime(taskId: taskId)) ?? 0
+            timerRunningHere = (try? await appState.client.currentTimer())?.taskId == taskId
         } catch {
             task = nil
             notFound = true
@@ -119,6 +137,22 @@ struct TaskDetailView: View {
                     try await appState.client.reopenTask(id: task.id)
                 } else {
                     try await appState.client.completeTask(id: task.id)
+                }
+                appState.dataDidChange()
+            } catch {
+                self.error = error.localizedDescription
+            }
+        }
+    }
+
+    /// Start a timer on this task (stopping any other) or stop its timer.
+    private func toggleTimer(_ task: TaskItem) {
+        Task {
+            do {
+                if timerRunningHere {
+                    _ = try await appState.client.stopTimer()
+                } else {
+                    _ = try await appState.client.startTimer(title: task.title, taskId: task.id)
                 }
                 appState.dataDidChange()
             } catch {

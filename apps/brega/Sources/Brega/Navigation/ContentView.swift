@@ -66,14 +66,20 @@ struct ContentView: View {
         }
     }
 
+    /// Stop the selected task's timer, or start one on it (stopping any other).
     private var toggleTimerAction: (() -> Void)? {
         guard let taskId = appState.selectedTaskId else { return nil }
         return {
             Task {
-                if (try? await appState.client.currentTimer()) != nil {
-                    _ = try? await appState.client.stopTimer()
-                } else {
-                    _ = try? await appState.client.startTimer(title: "Task", taskId: taskId)
+                do {
+                    if try await appState.client.currentTimer()?.taskId == taskId {
+                        _ = try await appState.client.stopTimer()
+                    } else if let task = try await appState.client.getTask(id: taskId) {
+                        _ = try await appState.client.startTimer(title: task.title, taskId: taskId)
+                    }
+                    appState.dataDidChange()
+                } catch {
+                    appState.actionError = error.localizedDescription
                 }
             }
         }

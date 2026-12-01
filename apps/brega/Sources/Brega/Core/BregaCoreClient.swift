@@ -28,6 +28,8 @@ actor BregaCoreClient: CoreClient {
     enum ClientError: Error {
         case taskNotFound(String)
         case habitNotFound(String)
+        /// The calendar couldn't resolve the day or week (shouldn't happen).
+        case noTimeWindow
     }
 
     // MARK: - Tasks
@@ -193,6 +195,20 @@ actor BregaCoreClient: CoreClient {
 
     func listTimeBlocks() async throws -> [TimeBlockItem] {
         try await workspace.listTimeBlocks().map(\.asModel)
+    }
+
+    func timeTotals(_ period: TimePeriod, containing date: Date, calendar: Calendar) async throws -> TimeTotals {
+        let window: BregaTimeWindow? = switch period {
+        case .today: .day(containing: date, calendar: calendar)
+        case .thisWeek: .week(containing: date, calendar: calendar)
+        }
+        guard let window else { throw ClientError.noTimeWindow }
+        return try await workspace.timeTotals(window).asModel
+    }
+
+    func trackedTime(taskId: String) async throws -> TimeInterval {
+        let sid = try await resolveTaskSid(taskId)
+        return TimeInterval(try await workspace.taskTrackedSeconds(taskSid: sid))
     }
 
     // MARK: - Focus

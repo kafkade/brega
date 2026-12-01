@@ -209,6 +209,45 @@ final class BregaSwiftTests: XCTestCase {
         XCTAssertFalse(blocks.isEmpty)
     }
 
+    func testStartingATimerStopsTheRunningOneAndTotalsCount() async throws {
+        let (ws, _) = try await BregaWorkspace.create(path: makeVaultPath(), password: Self.password)
+        let first = try await ws.startTimer(
+            BregaNewTimeBlock(title: "A", taskSid: nil, projectId: nil, notes: nil)
+        )
+        let second = try await ws.startTimer(
+            BregaNewTimeBlock(title: "B", taskSid: nil, projectId: nil, notes: nil)
+        )
+        let running = try await ws.listTimeBlocks().filter { $0.endTs == nil }
+        XCTAssertEqual(running.map(\.sid), [second.sid])
+        XCTAssertNotEqual(first.sid, second.sid)
+
+        let window = try XCTUnwrap(BregaTimeWindow.day(containing: Date().addingTimeInterval(60)))
+        let totals = try await ws.timeTotals(window)
+        XCTAssertGreaterThanOrEqual(totals.totalSeconds, 59)
+        XCTAssertEqual(totals.tasks.first?.taskId, nil, "timers without a task")
+    }
+
+    func testTimeWindowsFollowLocalDST() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try XCTUnwrap(TimeZone(identifier: "America/New_York"))
+        let parse = ISO8601DateFormatter()
+        parse.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let length = { (w: BregaTimeWindow) throws -> TimeInterval in
+            try XCTUnwrap(parse.date(from: w.end)).timeIntervalSince(try XCTUnwrap(parse.date(from: w.start)))
+        }
+        // Noon local on the spring-forward and fall-back Sundays of 2026.
+        let spring = try XCTUnwrap(parse.date(from: "2026-03-08T16:00:00.000Z"))
+        let fall = try XCTUnwrap(parse.date(from: "2026-11-01T17:00:00.000Z"))
+        XCTAssertEqual(try length(XCTUnwrap(BregaTimeWindow.day(containing: spring, calendar: calendar))), 23 * 3600)
+        XCTAssertEqual(try length(XCTUnwrap(BregaTimeWindow.day(containing: fall, calendar: calendar))), 25 * 3600)
+        XCTAssertEqual(try length(XCTUnwrap(BregaTimeWindow.week(containing: fall, calendar: calendar))), 169 * 3600)
+
+        // Consecutive days abut.
+        let today = try XCTUnwrap(BregaTimeWindow.day(containing: spring, calendar: calendar))
+        let next = try XCTUnwrap(BregaTimeWindow.day(containing: spring.addingTimeInterval(86_400), calendar: calendar))
+        XCTAssertEqual(today.end, next.start)
+    }
+
     // MARK: - Focus sessions
 
     func testFocusLifecycle() async throws {

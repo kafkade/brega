@@ -36,6 +36,62 @@ pub fn insert(conn: &Connection, new: &NewTimeBlock) -> Result<TimeBlock, Error>
     )
 }
 
+/// Start a timer: stop every running block, then insert a new running one,
+/// all at the same instant and atomically, so at most one timer runs (R-04).
+///
+/// Returns the stopped blocks and the started one. More than one block can
+/// be running after sync merges timers started on two devices; all stop.
+///
+/// # Errors
+/// Returns [`crate::Error::Sqlite`] on write failures and
+/// [`crate::Error::Core`] if stored UUID or timestamp data is invalid.
+pub fn start(conn: &Connection, new: &NewTimeBlock) -> Result<StartedTimer, Error> {
+    super::in_savepoint(conn, || {
+        let now = OffsetDateTime::now_utc();
+        let running = list_running(conn)?;
+        let mut stopped = Vec::with_capacity(running.len());
+        for block in running {
+            // A block started "after now" on a device with a skewed clock
+            // stops empty rather than ending before it starts.
+            stopped.push(stop_at(conn, block.sid, now.max(block.start_ts))?);
+        }
+        let started = insert_block(
+            conn,
+            &InsertTimeBlockInput {
+                title: &new.title,
+                task_id: new.task_id,
+                project_id: new.project_id,
+                notes: new.notes.as_deref(),
+                source: new.source,
+                billable: false,
+            },
+            now,
+            None,
+        )?;
+        Ok(StartedTimer { stopped, started })
+    })
+}
+
+/// Result of [`start`].
+#[derive(Clone, Debug)]
+pub struct StartedTimer {
+    /// Blocks that were running and are now stopped.
+    pub stopped: Vec<TimeBlock>,
+    /// The new running block.
+    pub started: TimeBlock,
+}
+
+fn list_running(conn: &Connection) -> Result<Vec<TimeBlock>, Error> {
+    let sql = format!("{SELECT_TIME_BLOCK_SQL} WHERE end_ts IS NULL ORDER BY start_ts");
+    let mut stmt = conn.prepare(&sql)?;
+    let mut rows = stmt.query(params![])?;
+    let mut out = Vec::new();
+    while let Some(row) = rows.next()? {
+        out.push(read_time_block_row(row)?);
+    }
+    Ok(out)
+}
+
 /// Insert a closed time block with explicit timestamps and return it.
 ///
 /// # Errors
@@ -459,7 +515,9 @@ fn parse_block_source(raw: &str) -> Result<BlockSource, Error> {
 mod tests {
     #![allow(clippy::unwrap_used)]
 
-    use super::{get_by_sid, insert, insert_completed, list_overlapping, stop_at};
+    use super::{
+        get_by_sid, get_current, insert, insert_completed, list_overlapping, start, stop_at,
+    };
     use crate::Error;
     use crate::migrations;
     use brega_core::domain::time_block::{BlockSource, NewTimeBlock};
@@ -480,6 +538,47 @@ mod tests {
             notes: None,
             source: BlockSource::Timer,
         }
+    }
+
+    #[test]
+    fn start_stops_every_running_block_at_the_new_start() {
+        let conn = conn();
+        // Two running blocks, as after syncing timers from two devices.
+        let first = insert(&conn, &new_block()).unwrap();
+        let second = insert(&conn, &new_block()).unwrap();
+        let closed = insert_completed(
+            &conn,
+            &new_block(),
+            first.start_ts - Duration::hours(2),
+            first.start_ts - Duration::hours(1),
+        )
+        .unwrap();
+
+        let result = start(&conn, &new_block()).unwrap();
+        let mut stopped: Vec<u32> = result.stopped.iter().map(|b| b.sid).collect();
+        stopped.sort_unstable();
+        assert_eq!(stopped, vec![first.sid, second.sid]);
+        for b in &result.stopped {
+            assert_eq!(b.end_ts, Some(result.started.start_ts));
+        }
+        assert!(result.started.is_running());
+        assert_eq!(get_current(&conn).unwrap().unwrap().sid, result.started.sid);
+        let untouched = get_by_sid(&conn, closed.sid).unwrap().unwrap();
+        assert_eq!(untouched.end_ts, closed.end_ts);
+    }
+
+    #[test]
+    fn start_stops_a_future_dated_block_empty() {
+        let conn = conn();
+        let ahead = insert(&conn, &new_block()).unwrap();
+        conn.execute(
+            "UPDATE time_blocks SET start_ts = '2999-01-01T00:00:00.000000000Z' WHERE sid = ?1",
+            [ahead.sid],
+        )
+        .unwrap();
+        let result = start(&conn, &new_block()).unwrap();
+        let stopped = &result.stopped[0];
+        assert_eq!(stopped.duration(), Some(Duration::ZERO));
     }
 
     #[test]
