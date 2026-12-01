@@ -91,7 +91,26 @@ struct RelatedTaskSummary {
     status: String,
 }
 
+/// Stack for the CLI thread. The clap command tree is large, and Windows gives
+/// the main thread only 1 MiB (unoptimized builds overflowed it).
+const CLI_STACK_BYTES: usize = 8 * 1024 * 1024;
+
 fn main() {
+    let cli = std::thread::Builder::new()
+        .name("brega".into())
+        .stack_size(CLI_STACK_BYTES)
+        .spawn(cli_main)
+        .unwrap_or_else(|e| {
+            eprintln!("failed to start: {e}");
+            process::exit(1);
+        });
+    if cli.join().is_err() {
+        // The panic message was already printed by the panic hook.
+        process::exit(101);
+    }
+}
+
+fn cli_main() {
     // Resolve the locale before building the command so `--help` output is
     // localized too (clap renders and exits during argument parsing).
     let lang = prescan_lang();
