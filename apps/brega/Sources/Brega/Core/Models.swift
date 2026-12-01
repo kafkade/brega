@@ -4,6 +4,9 @@ import Foundation
 
 enum TaskStatus: String, Sendable, CaseIterable {
     case inbox, pending, started, done, cancelled, someday
+
+    /// Done or cancelled.
+    var isClosed: Bool { self == .done || self == .cancelled }
 }
 
 enum Priority: String, Codable, Sendable, CaseIterable, Comparable {
@@ -13,10 +16,6 @@ enum Priority: String, Codable, Sendable, CaseIterable, Comparable {
         let order: [Priority] = [.low, .medium, .high]
         return order.firstIndex(of: lhs)! < order.firstIndex(of: rhs)!
     }
-}
-
-enum ProjectStatus: String, Sendable {
-    case active, paused, someday, done, cancelled
 }
 
 enum FocusState: String, Codable, Sendable {
@@ -35,30 +34,49 @@ struct TaskItem: Identifiable, Hashable, Sendable {
     var title: String
     var notes: String?
     var status: TaskStatus
-    var projectId: String?
-    var deadline: Date?
+    var areaId: String?
+    /// The day the user plans to work on it.
+    var plannedDay: Day?
+    /// Due date.
+    var deadline: Day?
+    var estimateMinutes: UInt32?
     var priority: Priority?
-    var evening: Bool
-    var tags: [String]
-    var dependsOn: [String]
-    var urgency: Double
     let createdAt: Date
     var modifiedAt: Date
     var doneAt: Date?
+
+    /// Not done, cancelled, or set aside for someday.
+    var isOpen: Bool { !status.isClosed && status != .someday }
 }
 
-// MARK: - Project
-
-struct ProjectItem: Identifiable, Hashable, Sendable {
-    let id: String
-    let sid: UInt32
-    var name: String
+/// Every user-editable field of a task: the input for creating one and the
+/// full new state when editing one (`nil` clears a field).
+struct TaskDraft: Equatable, Sendable {
+    var title: String
     var notes: String?
-    var status: ProjectStatus
     var areaId: String?
-    var deadline: Date?
-    let createdAt: Date
-    var modifiedAt: Date
+    var plannedDay: Day?
+    var deadline: Day?
+    var estimateMinutes: UInt32?
+    var priority: Priority?
+
+    init(
+        title: String = "", notes: String? = nil, areaId: String? = nil,
+        plannedDay: Day? = nil, deadline: Day? = nil, estimateMinutes: UInt32? = nil,
+        priority: Priority? = nil
+    ) {
+        self.title = title; self.notes = notes; self.areaId = areaId
+        self.plannedDay = plannedDay; self.deadline = deadline
+        self.estimateMinutes = estimateMinutes; self.priority = priority
+    }
+
+    init(_ task: TaskItem) {
+        self.init(
+            title: task.title, notes: task.notes, areaId: task.areaId,
+            plannedDay: task.plannedDay, deadline: task.deadline,
+            estimateMinutes: task.estimateMinutes, priority: task.priority
+        )
+    }
 }
 
 // MARK: - Area
@@ -67,15 +85,10 @@ struct AreaItem: Identifiable, Hashable, Sendable {
     let id: String
     var name: String
     var color: String?
+    /// Weekly time budget in minutes; `nil` means no budget.
+    var weeklyBudgetMinutes: UInt32?
     let createdAt: Date
-}
-
-// MARK: - Tag
-
-struct TagItem: Identifiable, Hashable, Sendable {
-    let id: String
-    var name: String
-    var color: String?
+    var isArchived = false
 }
 
 // MARK: - Time Block
@@ -87,7 +100,6 @@ struct TimeBlockItem: Identifiable, Hashable, Sendable {
     var startedAt: Date
     var endedAt: Date?
     var taskId: String?
-    var projectId: String?
     var notes: String?
     var billable: Bool
 
@@ -107,7 +119,6 @@ struct FocusSessionItem: Identifiable, Hashable, Sendable {
     var startedAt: Date
     var endedAt: Date?
     var taskId: String?
-    var projectId: String?
     var plannedCycles: UInt32
     var completedCycles: UInt32
     var state: FocusState
@@ -142,33 +153,18 @@ struct HabitEntryItem: Identifiable, Sendable {
     var slip: Bool
 }
 
-// MARK: - Input types
+// MARK: - Lists
 
-struct NewTaskInput: Sendable {
-    var title: String
-    var notes: String?
-    var projectId: String?
-    var deadline: Date?
-    var priority: Priority?
-    var evening: Bool = false
-    var tags: [String] = []
-}
-
-struct NewProjectInput: Sendable {
-    var name: String
-    var notes: String?
-    var areaId: String?
-}
-
-// MARK: - Filter
-
-enum TaskFilter: Sendable {
+/// The task lists the app shows.
+enum TaskFilter: Hashable, Sendable {
+    /// Open tasks planned for, or due, today or earlier.
     case today
+    /// Open tasks with no planned day and no (active) area: not yet sorted.
     case inbox
+    /// Open tasks planned after today.
     case upcoming
-    case anytime
-    case someday
+    /// Completed tasks, most recent first.
     case logbook
-    case project(id: String)
-    case all
+    /// Open tasks in one area.
+    case area(id: String)
 }

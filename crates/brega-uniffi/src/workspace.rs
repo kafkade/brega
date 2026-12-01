@@ -418,11 +418,11 @@ impl Workspace {
         })
     }
 
-    /// Get a task by its short ID.
+    /// Get a task by its short ID; `None` if it doesn't exist or was deleted.
     pub fn get_task(&self, sid: u32) -> Result<Option<BregaTask>, BregaError> {
         with_vault!(self, |conn| {
             brega_storage::repo::task_repo::get_by_sid(conn, sid)
-                .map(|o| o.map(Into::into))
+                .map(|o| o.filter(|t| t.deleted_at.is_none()).map(Into::into))
                 .map_err(Into::into)
         })
     }

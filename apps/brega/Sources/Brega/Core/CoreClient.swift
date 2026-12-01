@@ -3,28 +3,38 @@ import Foundation
 /// Dependency boundary between SwiftUI views and the Rust core.
 ///
 /// In production, `BregaCoreClient` wraps `CoreActor` → UniFFI.
-/// In previews/tests, `MockCoreClient` returns static data.
+/// While locked, `LockedCoreClient` throws for every call.
 protocol CoreClient: Sendable {
 
-    // MARK: Tasks
+     // MARK: Tasks
     func listTasks(filter: TaskFilter) async throws -> [TaskItem]
     func getTask(id: String) async throws -> TaskItem?
-    func addTask(_ input: NewTaskInput) async throws -> TaskItem
+    func addTask(_ draft: TaskDraft) async throws -> TaskItem
+    /// Apply the fields that differ between `task` and `draft`; unchanged
+    /// fields are left as stored (e.g. a planned day with a time).
+    func updateTask(_ task: TaskItem, to draft: TaskDraft) async throws -> TaskItem
+    /// Set (or clear, with `nil`) only the planned day.
+    func planTask(id: String, day: Day?) async throws -> TaskItem
+    /// Set (or clear) only the area.
+    func assignTask(id: String, areaId: String?) async throws -> TaskItem
     func completeTask(id: String) async throws
+    /// Undo completion: back to an open task.
+    func reopenTask(id: String) async throws
     func deleteTask(id: String) async throws
-    func modifyTask(id: String, projectId: String?) async throws
-
-    // MARK: Projects
-    func listProjects() async throws -> [ProjectItem]
-    func addProject(_ input: NewProjectInput) async throws -> ProjectItem
 
     // MARK: Areas
+    /// Active (not archived) areas.
     func listAreas() async throws -> [AreaItem]
+    /// Any area by id, including archived ones (`isArchived`).
+    func getArea(id: String) async throws -> AreaItem?
+    func addArea(name: String, weeklyBudgetMinutes: UInt32?) async throws -> AreaItem
+    /// Rename and set (or clear, with `nil`) the weekly budget.
+    func updateArea(id: String, name: String, weeklyBudgetMinutes: UInt32?) async throws -> AreaItem
+    /// Archive an area. Its tasks keep it (for history); unplanned open ones
+    /// show in the Inbox.
+    func archiveArea(id: String) async throws
 
-    // MARK: Tags
-    func listTags() async throws -> [TagItem]
-
-    // MARK: Time tracking
+   // MARK: Time tracking
     func startTimer(title: String, taskId: String?) async throws -> TimeBlockItem
     func stopTimer() async throws -> TimeBlockItem?
     func currentTimer() async throws -> TimeBlockItem?

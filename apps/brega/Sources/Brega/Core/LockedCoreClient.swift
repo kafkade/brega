@@ -10,16 +10,19 @@ struct LockedCoreClient: CoreClient {
 
     func listTasks(filter: TaskFilter) async throws -> [TaskItem] { throw CoreClientError.vaultLocked }
     func getTask(id: String) async throws -> TaskItem? { throw CoreClientError.vaultLocked }
-    func addTask(_ input: NewTaskInput) async throws -> TaskItem { throw CoreClientError.vaultLocked }
+    func addTask(_ draft: TaskDraft) async throws -> TaskItem { throw CoreClientError.vaultLocked }
+    func updateTask(_ task: TaskItem, to draft: TaskDraft) async throws -> TaskItem { throw CoreClientError.vaultLocked }
+    func planTask(id: String, day: Day?) async throws -> TaskItem { throw CoreClientError.vaultLocked }
+    func assignTask(id: String, areaId: String?) async throws -> TaskItem { throw CoreClientError.vaultLocked }
     func completeTask(id: String) async throws { throw CoreClientError.vaultLocked }
+    func reopenTask(id: String) async throws { throw CoreClientError.vaultLocked }
     func deleteTask(id: String) async throws { throw CoreClientError.vaultLocked }
-    func modifyTask(id: String, projectId: String?) async throws { throw CoreClientError.vaultLocked }
-
-    func listProjects() async throws -> [ProjectItem] { throw CoreClientError.vaultLocked }
-    func addProject(_ input: NewProjectInput) async throws -> ProjectItem { throw CoreClientError.vaultLocked }
 
     func listAreas() async throws -> [AreaItem] { throw CoreClientError.vaultLocked }
-    func listTags() async throws -> [TagItem] { throw CoreClientError.vaultLocked }
+    func addArea(name: String, weeklyBudgetMinutes: UInt32?) async throws -> AreaItem { throw CoreClientError.vaultLocked }
+    func updateArea(id: String, name: String, weeklyBudgetMinutes: UInt32?) async throws -> AreaItem { throw CoreClientError.vaultLocked }
+    func archiveArea(id: String) async throws { throw CoreClientError.vaultLocked }
+    func getArea(id: String) async throws -> AreaItem? { throw CoreClientError.vaultLocked }
 
     func startTimer(title: String, taskId: String?) async throws -> TimeBlockItem { throw CoreClientError.vaultLocked }
     func stopTimer() async throws -> TimeBlockItem? { throw CoreClientError.vaultLocked }

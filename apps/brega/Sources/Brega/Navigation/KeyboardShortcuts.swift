@@ -8,7 +8,6 @@ struct BregaCommands: Commands {
     @FocusedValue(\.quickAddAction) private var quickAdd
     @FocusedValue(\.sidebarItem) private var sidebarItem
     @FocusedValue(\.completeTaskAction) private var completeTask
-    @FocusedValue(\.toggleEveningAction) private var toggleEvening
     @FocusedValue(\.toggleTimerAction) private var toggleTimer
     @FocusedValue(\.startFocusAction) private var startFocus
 
@@ -19,11 +18,12 @@ struct BregaCommands: Commands {
                 quickAdd?()
             }
             .keyboardShortcut("n", modifiers: .command)
+            .disabled(quickAdd == nil)
         }
 
-        // View switching — ⌘1 through ⌘5
+        // View switching — ⌘1 through ⌘6
         CommandMenu("Views") {
-            ForEach(Array(SidebarItem.keyboardAccessible.enumerated()), id: \.element) { index, item in
+            ForEach(Array(SidebarItem.views.enumerated()), id: \.element) { index, item in
                 Button(item.title) {
                     sidebarItem?.wrappedValue = item
                 }
@@ -38,12 +38,12 @@ struct BregaCommands: Commands {
             Button("Habits") {
                 sidebarItem?.wrappedValue = .habits
             }
-            .keyboardShortcut("6", modifiers: .command)
+            .keyboardShortcut("5", modifiers: .command)
 
             Button("Timer") {
                 sidebarItem?.wrappedValue = .timer
             }
-            .keyboardShortcut("7", modifiers: .command)
+            .keyboardShortcut("6", modifiers: .command)
         }
 
         // Task actions
@@ -51,14 +51,8 @@ struct BregaCommands: Commands {
             Button("Mark Done") {
                 completeTask?()
             }
-            .keyboardShortcut(.space, modifiers: [])
+            .keyboardShortcut("k", modifiers: .command)
             .disabled(completeTask == nil)
-
-            Button("Toggle Evening") {
-                toggleEvening?()
-            }
-            .keyboardShortcut("e", modifiers: .command)
-            .disabled(toggleEvening == nil)
 
             Divider()
 

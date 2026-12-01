@@ -95,18 +95,6 @@ extension Priority {
     }
 }
 
-extension BregaProjectStatus {
-    var asModel: ProjectStatus {
-        switch self {
-        case .active: return .active
-        case .paused: return .paused
-        case .someday: return .someday
-        case .done: return .done
-        case .cancelled: return .cancelled
-        }
-    }
-}
-
 extension BregaFocusState {
     var asModel: FocusState {
         switch self {
@@ -136,32 +124,14 @@ extension BregaTask {
             title: title,
             notes: notes,
             status: status.asModel,
-            projectId: projectId,
-            deadline: BregaDate.parse(deadline),
+            areaId: areaId,
+            plannedDay: Day(stored: scheduledFor),
+            deadline: Day(stored: deadline),
+            estimateMinutes: estimateMinutes,
             priority: priority?.asModel,
-            evening: evening,
-            tags: tags,
-            dependsOn: dependsOn,
-            urgency: urgency,
             createdAt: BregaDate.parse(createdAt) ?? Date(),
             modifiedAt: BregaDate.parse(modifiedAt) ?? Date(),
             doneAt: BregaDate.parse(doneAt)
-        )
-    }
-}
-
-extension BregaProject {
-    var asModel: ProjectItem {
-        ProjectItem(
-            id: id,
-            sid: sid,
-            name: name,
-            notes: notes,
-            status: status.asModel,
-            areaId: areaId,
-            deadline: BregaDate.parse(deadline),
-            createdAt: BregaDate.parse(createdAt) ?? Date(),
-            modifiedAt: BregaDate.parse(modifiedAt) ?? Date()
         )
     }
 }
@@ -172,14 +142,10 @@ extension BregaArea {
             id: id,
             name: name,
             color: color,
-            createdAt: BregaDate.parse(createdAt) ?? Date()
+            weeklyBudgetMinutes: weeklyBudgetMinutes,
+            createdAt: BregaDate.parse(createdAt) ?? Date(),
+            isArchived: archivedAt != nil
         )
-    }
-}
-
-extension BregaTag {
-    var asModel: TagItem {
-        TagItem(id: id, name: name, color: color)
     }
 }
 
@@ -192,7 +158,6 @@ extension BregaTimeBlock {
             startedAt: BregaDate.parse(startTs) ?? Date(),
             endedAt: BregaDate.parse(endTs),
             taskId: taskId,
-            projectId: projectId,
             notes: notes,
             billable: billable
         )
@@ -207,7 +172,6 @@ extension BregaFocusSession {
             startedAt: BregaDate.parse(startedAt) ?? Date(),
             endedAt: BregaDate.parse(endedAt),
             taskId: taskId,
-            projectId: projectId,
             plannedCycles: plannedCycles,
             completedCycles: completedCycles,
             state: state.asModel,
@@ -271,41 +235,43 @@ enum BregaDefaults {
     }
 }
 
-// MARK: - Task filtering
+// MARK: - Patches
 
-extension Array where Element == TaskItem {
+extension BregaTaskPatch {
+    /// A patch that changes nothing; set the fields to change.
+    static var empty: BregaTaskPatch {
+        BregaTaskPatch(
+            title: nil, notes: nil, clearNotes: false, status: nil,
+            projectId: nil, clearProject: false, areaId: nil, clearArea: false,
+            headingId: nil, clearHeading: false, startDate: nil, clearStartDate: false,
+            deadline: nil, clearDeadline: false, scheduledFor: nil, clearScheduled: false,
+            priority: nil, clearPriority: false, evening: nil, setUdas: "{}",
+            removeUdaKeys: [], addTags: [], removeTags: [], addDeps: [], removeDeps: [],
+            estimateMinutes: nil, clearEstimate: false
+        )
+    }
+}
 
-    /// Apply a `TaskFilter` to a full task list.
-    ///
-    /// The UniFFI surface only exposes "list all tasks", so the view-specific
-    /// filtering that the CLI performs with its query DSL is reproduced here.
-    /// The rules mirror the previous mock client so the UI behaves identically.
-    func applying(_ taskFilter: TaskFilter) -> [TaskItem] {
-        switch taskFilter {
-        case .today:
-            return filter { $0.status == .started || $0.status == .pending }
-                .filter { task in
-                    if let deadline = task.deadline {
-                        return deadline <= Calendar.current.startOfDay(
-                            for: Calendar.current.date(byAdding: .day, value: 1, to: Date()) ?? Date()
-                        ) || task.priority == .high
-                    }
-                    return task.priority == .high
-                }
-        case .inbox:
-            return self.filter { $0.status == .inbox }
-        case .upcoming:
-            return self.filter { $0.deadline != nil && $0.status != .done && $0.status != .cancelled }
-        case .anytime:
-            return self.filter { $0.status == .pending || $0.status == .started }
-        case .someday:
-            return self.filter { $0.status == .someday }
-        case .logbook:
-            return self.filter { $0.status == .done || $0.status == .cancelled }
-        case .project(let id):
-            return self.filter { $0.projectId == id }
-        case .all:
-            return self
+// MARK: - Durations
+
+/// Durations typed by the user (`90m`, `2h`, `1h30m`), parsed by the core.
+enum DurationText {
+    /// Whole minutes, or the reason the text isn't a duration.
+    static func parse(_ text: String) -> Result<UInt32, DurationError> {
+        do {
+            return .success(try parseDurationMinutes(text: text))
+        } catch BregaError.InvalidInput(let message) {
+            return .failure(DurationError(message: message))
+        } catch {
+            return .failure(DurationError(message: "Enter a duration like 90m, 2h, or 1h30m."))
         }
+    }
+
+    static func format(_ minutes: UInt32) -> String {
+        formatDurationMinutes(minutes: minutes)
+    }
+
+    struct DurationError: Error, Equatable {
+        let message: String
     }
 }

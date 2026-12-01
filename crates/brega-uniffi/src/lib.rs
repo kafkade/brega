@@ -182,6 +182,32 @@ mod tests {
     }
 
     #[test]
+    fn deleted_task_is_not_returned() {
+        let (_dir, ws) = temp_workspace();
+        let input = BregaNewTask {
+            title: "Old".into(),
+            notes: None,
+            status: None,
+            project_id: None,
+            area_id: None,
+            heading_id: None,
+            start_date: None,
+            deadline: None,
+            scheduled_for: None,
+            recurrence: None,
+            priority: None,
+            evening: false,
+            udas: "{}".into(),
+            tags: vec![],
+            estimate_minutes: None,
+        };
+        let task = ws.add_task(input).expect("add task");
+        ws.delete_task(task.sid).expect("delete task");
+        assert!(ws.get_task(task.sid).expect("get task").is_none());
+        assert!(ws.list_tasks().expect("list tasks").is_empty());
+    }
+
+    #[test]
     fn task_modify_patch() {
         let (_dir, ws) = temp_workspace();
 
