@@ -164,6 +164,20 @@ extension BregaTimeBlock {
     }
 }
 
+extension BregaTimeTotals {
+    var asModel: TimeTotals {
+        TimeTotals(
+            total: TimeInterval(totalSeconds),
+            tasks: tasks.map {
+                TimeTotals.TaskTime(taskId: $0.taskId, title: $0.title, areaId: $0.areaId, seconds: TimeInterval($0.seconds))
+            },
+            areas: areas.map {
+                TimeTotals.AreaTime(areaId: $0.areaId, name: $0.name, seconds: TimeInterval($0.seconds))
+            }
+        )
+    }
+}
+
 extension BregaFocusSession {
     var asModel: FocusSessionItem {
         FocusSessionItem(
@@ -273,5 +287,13 @@ enum DurationText {
 
     struct DurationError: Error, Equatable {
         let message: String
+    }
+}
+
+/// Tracked time for display, in the same `1h30m` style as estimates.
+enum TimeText {
+    /// Whole minutes, rounded down (`0m` under a minute).
+    static func total(_ seconds: TimeInterval) -> String {
+        DurationText.format(UInt32(clamping: Int(max(seconds, 0) / 60)))
     }
 }

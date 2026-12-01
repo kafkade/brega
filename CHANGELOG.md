@@ -44,6 +44,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Areas have an optional weekly budget; when one is archived, its unplanned
   open tasks show in the Inbox. On the Mac, drag tasks onto Today or an area in the sidebar.
   Projects, tags, and Evening are no longer shown in the app.
+- **Timers and time totals in the app** (#238, R-04): start a timer on a task
+  from its details (or ⌘T on the Mac) or on free-form work from the
+  Timer screen; starting one stops the running timer, so at most one runs. The
+  Timer screen shows today's and this week's tracked time by area and by task,
+  and a task's details show all time tracked on it. Days and ISO weeks follow
+  the local time zone, so timers across midnight are split between days and
+  DST days count their real 23 or 25 hours.
 
 ### Changed
 

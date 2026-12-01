@@ -111,6 +111,52 @@ struct TimeBlockItem: Identifiable, Hashable, Sendable {
     }
 }
 
+// MARK: - Time totals
+
+/// The period a time total covers, in the device's time zone.
+enum TimePeriod: String, CaseIterable, Sendable {
+    /// The local calendar day.
+    case today
+    /// The ISO week (Monday to Sunday).
+    case thisWeek
+
+    var title: String {
+        switch self {
+        case .today: "Today"
+        case .thisWeek: "This Week"
+        }
+    }
+}
+
+/// Tracked time in a period, computed by the core (R-04).
+struct TimeTotals: Equatable, Sendable {
+    struct TaskTime: Identifiable, Equatable, Sendable {
+        /// `nil` for timers without a task.
+        let taskId: String?
+        /// The task title, or `nil` for timers without a task.
+        let title: String?
+        let areaId: String?
+        let seconds: TimeInterval
+        var id: String { taskId ?? "" }
+    }
+
+    struct AreaTime: Identifiable, Equatable, Sendable {
+        /// `nil` for time not in an area.
+        let areaId: String?
+        let name: String?
+        let seconds: TimeInterval
+        var id: String { areaId ?? "" }
+    }
+
+    var total: TimeInterval
+    /// Most time first.
+    var tasks: [TaskTime]
+    /// Most time first.
+    var areas: [AreaTime]
+
+    static let empty = TimeTotals(total: 0, tasks: [], areas: [])
+}
+
 // MARK: - Focus Session
 
 struct FocusSessionItem: Identifiable, Hashable, Sendable {

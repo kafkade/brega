@@ -35,10 +35,16 @@ protocol CoreClient: Sendable {
     func archiveArea(id: String) async throws
 
    // MARK: Time tracking
+    /// Start a timer, stopping the running one first (at most one runs).
     func startTimer(title: String, taskId: String?) async throws -> TimeBlockItem
     func stopTimer() async throws -> TimeBlockItem?
     func currentTimer() async throws -> TimeBlockItem?
     func listTimeBlocks() async throws -> [TimeBlockItem]
+    /// Tracked time in the `period` containing `date`, in `calendar`'s time
+    /// zone; a running timer counts up to `date`.
+    func timeTotals(_ period: TimePeriod, containing date: Date, calendar: Calendar) async throws -> TimeTotals
+    /// All time tracked on a task, a running timer counting up to now.
+    func trackedTime(taskId: String) async throws -> TimeInterval
 
     // MARK: Focus
     func startFocus(taskId: String?, cycles: UInt32) async throws -> FocusSessionItem
@@ -56,4 +62,11 @@ protocol CoreClient: Sendable {
 
     // MARK: Vault
     func vaultPath() -> String
+}
+
+extension CoreClient {
+    /// Tracked time in the current `period`, in the device's time zone.
+    func timeTotals(_ period: TimePeriod) async throws -> TimeTotals {
+        try await timeTotals(period, containing: Date(), calendar: .current)
+    }
 }

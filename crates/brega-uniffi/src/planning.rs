@@ -97,7 +97,7 @@ fn parse_date(field: &str, s: &str) -> Result<time::Date, BregaError> {
         .ok_or_else(|| invalid(format!("{field}: expected YYYY-MM-DD, got {s:?}")))
 }
 
-fn parse_instant(field: &str, s: &str) -> Result<time::OffsetDateTime, BregaError> {
+pub fn parse_instant(field: &str, s: &str) -> Result<time::OffsetDateTime, BregaError> {
     time::OffsetDateTime::parse(s, &time::format_description::well_known::Rfc3339).map_err(|_| {
         invalid(format!(
             "{field}: expected an RFC 3339 timestamp, got {s:?}"

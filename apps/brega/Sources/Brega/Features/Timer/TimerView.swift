@@ -16,10 +16,21 @@ struct TimerView: View {
             }
         }
         .navigationTitle("Timer")
-        .task {
-            let vm = TimerViewModel(client: appState.client)
+        .task(id: appState.dataVersion) {
+            let vm = viewModel ?? TimerViewModel(client: appState.client) { [appState] in
+                appState.dataDidChange()
+            }
             viewModel = vm
             await vm.load()
+        }
+        .task(id: viewModel?.currentBlock?.id) {
+            // Keep totals current while a timer runs.
+            guard let vm = viewModel, vm.currentBlock != nil else { return }
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(30))
+                guard !Task.isCancelled else { break }
+                await vm.loadTotals()
+            }
         }
         .refreshable {
             await viewModel?.load()
@@ -57,37 +68,102 @@ struct TimerView: View {
         List {
             if let block = vm.currentBlock {
                 Section("Running") {
-                    TimeBlockRow(block: block)
+                    TimelineView(.periodic(from: .now, by: 1)) { _ in
+                        TimeBlockRow(block: block)
+                    }
+                    .accessibilityIdentifier("runningTimer")
 
                     Button("Stop", role: .destructive) {
                         Task { await vm.stopTimer() }
                     }
-                }
-            } else {
-                Section("Start Timer") {
-                    HStack {
-                        TextField("What are you working on?", text: Binding(
-                            get: { vm.newTimerTitle },
-                            set: { vm.newTimerTitle = $0 }
-                        ))
-
-                        Button {
-                            Task { await vm.startTimer() }
-                        } label: {
-                            Image(systemName: "play.circle.fill")
-                                .font(.title2)
-                        }
-                        .disabled(vm.newTimerTitle.trimmingCharacters(in: .whitespaces).isEmpty)
-                        .accessibilityLabel("Start timer")
-                        .accessibilityHint("Starts a timer for the entered task.")
-                    }
+                    .accessibilityIdentifier("stopTimer")
                 }
             }
+
+            Section(vm.currentBlock == nil ? "Start Timer" : "Switch To") {
+                HStack {
+                    TextField("What are you working on?", text: Binding(
+                        get: { vm.newTimerTitle },
+                        set: { vm.newTimerTitle = $0 }
+                    ))
+                    .onSubmit { Task { await vm.startTimer() } }
+                    .accessibilityIdentifier("timerTitle")
+
+                    Button {
+                        Task { await vm.startTimer() }
+                    } label: {
+                        Image(systemName: "play.circle.fill")
+                            .font(.title2)
+                    }
+                    .disabled(vm.newTimerTitle.trimmingCharacters(in: .whitespaces).isEmpty)
+                    .accessibilityLabel("Start timer")
+                    .accessibilityHint("Starts a timer for the entered work and stops the running one.")
+                    .accessibilityIdentifier("startTimer")
+                }
+            }
+
+            if let error = vm.error {
+                Label(error, systemImage: "exclamationmark.triangle.fill")
+                    .foregroundStyle(BregaTheme.Colors.destructive)
+            }
+
+            totalsSections(vm: vm)
 
             if !vm.recentBlocks.isEmpty {
                 Section("Recent") {
                     ForEach(vm.recentBlocks.prefix(10)) { block in
                         TimeBlockRow(block: block)
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func totalsSections(vm: TimerViewModel) -> some View {
+        Section {
+            Picker("Period", selection: Binding(
+                get: { vm.period },
+                set: { newValue in
+                    vm.period = newValue
+                    Task { await vm.loadTotals() }
+                }
+            )) {
+                ForEach(TimePeriod.allCases, id: \.self) { Text($0.title).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            .accessibilityIdentifier("totalsPeriod")
+
+            LabeledContent("Total", value: TimeText.total(vm.totals.total))
+                .font(.headline)
+                .accessibilityIdentifier("totalTracked")
+        } header: {
+            Text("Tracked")
+        }
+
+        if !vm.totals.areas.isEmpty {
+            Section("By Area") {
+                ForEach(vm.totals.areas) { row in
+                    LabeledContent(row.name ?? "No area", value: TimeText.total(row.seconds))
+                }
+            }
+        }
+
+        if !vm.totals.tasks.isEmpty {
+            Section("By Task") {
+                ForEach(vm.totals.tasks) { row in
+                    HStack {
+                        LabeledContent(row.title ?? "No task", value: TimeText.total(row.seconds))
+                        if let taskId = row.taskId, let title = row.title,
+                           vm.currentBlock?.taskId != taskId {
+                            Button {
+                                Task { await vm.startTimer(taskId: taskId, title: title) }
+                            } label: {
+                                Image(systemName: "play.circle")
+                            }
+                            .buttonStyle(.borderless)
+                            .accessibilityLabel("Start timer on \(title)")
+                        }
                     }
                 }
             }

@@ -29,6 +29,7 @@ mod convert;
 mod error;
 mod lifecycle;
 mod planning;
+mod tracking;
 mod types;
 mod workspace;
 
@@ -45,6 +46,7 @@ pub use planning::{
     BregaAreaReview, BregaReviewWeek, BregaWeeklyReview, format_duration_minutes,
     parse_duration_minutes,
 };
+pub use tracking::{BregaAreaTime, BregaTaskTime, BregaTimeTotals, BregaTimeWindow};
 pub use types::*;
 pub use workspace::{
     PairingAcceptSession, PairingInviteSession, Workspace, begin_pairing_accept, init_workspace,
@@ -522,6 +524,83 @@ mod tests {
                 start: fmt(start),
                 end: fmt(start),
                 today: today.to_string(),
+                now: fmt(now),
+            }),
+            Err(BregaError::InvalidInput { .. })
+        ));
+    }
+
+    #[test]
+    fn starting_a_timer_stops_the_running_one_and_totals_follow() {
+        use time::format_description::well_known::Rfc3339;
+        use time::{Duration, OffsetDateTime};
+
+        let (_dir, ws) = temp_workspace();
+        let area = ws
+            .add_area(BregaNewArea {
+                name: "work".into(),
+                color: None,
+                weekly_budget_minutes: None,
+            })
+            .expect("area");
+        let new_task = |title: &str, area_id: Option<String>| BregaNewTask {
+            title: title.into(),
+            notes: None,
+            status: None,
+            project_id: None,
+            area_id,
+            heading_id: None,
+            start_date: None,
+            deadline: None,
+            scheduled_for: None,
+            recurrence: None,
+            priority: None,
+            evening: false,
+            udas: "{}".into(),
+            tags: vec![],
+            estimate_minutes: None,
+        };
+        let a = ws.add_task(new_task("a", Some(area.id))).expect("a");
+        let b = ws.add_task(new_task("b", None)).expect("b");
+        let timer = |sid| BregaNewTimeBlock {
+            title: "t".into(),
+            task_sid: Some(sid),
+            project_id: None,
+            notes: None,
+        };
+
+        let first = ws.start_timer(timer(a.sid)).expect("start a");
+        let second = ws.start_timer(timer(b.sid)).expect("start b");
+        let blocks = ws.list_time_blocks().expect("blocks");
+        let running: Vec<_> = blocks.iter().filter(|x| x.end_ts.is_none()).collect();
+        assert_eq!(running.len(), 1);
+        assert_eq!(running[0].sid, second.sid);
+        let stopped = blocks.iter().find(|x| x.sid == first.sid).expect("first");
+        assert_eq!(stopped.end_ts.as_deref(), Some(second.start_ts.as_str()));
+
+        let fmt = |t: OffsetDateTime| t.format(&Rfc3339).expect("fmt");
+        let now = OffsetDateTime::now_utc() + Duration::minutes(10);
+        let totals = ws
+            .time_totals(BregaTimeWindow {
+                start: fmt(now - Duration::days(1)),
+                end: fmt(now + Duration::days(1)),
+                now: fmt(now),
+            })
+            .expect("totals");
+        assert!(
+            totals.total_seconds >= 599,
+            "running timer counts up to now"
+        );
+        assert_eq!(totals.tasks[0].task_id.as_deref(), Some(b.id.as_str()));
+        assert_eq!(totals.tasks[0].title.as_deref(), Some("b"));
+        assert_eq!(totals.areas[0].area_id, None, "b has no area");
+        assert_eq!(totals.areas[0].name, None);
+
+        assert!(ws.task_tracked_seconds(b.sid, fmt(now)).expect("b total") >= 599);
+        assert!(matches!(
+            ws.time_totals(BregaTimeWindow {
+                start: fmt(now),
+                end: fmt(now),
                 now: fmt(now),
             }),
             Err(BregaError::InvalidInput { .. })

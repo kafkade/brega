@@ -30,6 +30,7 @@ use time::format_description::well_known::Rfc3339;
 use crate::convert::{parse_optional_uuid, parse_uuid};
 use crate::error::BregaError;
 use crate::planning::{BregaReviewWeek, BregaWeeklyReview};
+use crate::tracking::{BregaTimeTotals, BregaTimeWindow};
 use crate::types::{
     BregaArea, BregaAreaPatch, BregaFocusSession, BregaHabit, BregaHabitEntry, BregaNewArea,
     BregaNewFocusSession, BregaNewHabit, BregaNewProject, BregaNewTask, BregaNewTimeBlock,
@@ -596,7 +597,8 @@ impl Workspace {
 
     // ── Time tracking ────────────────────────────────────────────────
 
-    /// Start a new running timer.
+    /// Start a running timer, stopping any running one first (at most one
+    /// timer runs; R-04). Returns the new timer.
     pub fn start_timer(&self, input: BregaNewTimeBlock) -> Result<BregaTimeBlock, BregaError> {
         let task_id = if let Some(task_sid) = input.task_sid {
             with_vault!(self, |conn| {
@@ -617,9 +619,25 @@ impl Workspace {
             source: BlockSource::Timer,
         };
         with_vault!(self, |conn| {
-            brega_storage::repo::time_block_repo::insert(conn, &core_input)
-                .map(Into::into)
+            brega_storage::repo::time_block_repo::start(conn, &core_input)
+                .map(|s| s.started.into())
                 .map_err(Into::into)
+        })
+    }
+
+    /// Tracked time per task, per area, and overall in a window (R-04).
+    pub fn time_totals(&self, window: BregaTimeWindow) -> Result<BregaTimeTotals, BregaError> {
+        let core_window = window.to_core()?;
+        with_vault!(self, |conn| {
+            crate::tracking::compute_time_totals(conn, &core_window)
+        })
+    }
+
+    /// All time tracked on one task, running timers ending at `now`
+    /// (RFC 3339). Whole seconds.
+    pub fn task_tracked_seconds(&self, task_sid: u32, now: String) -> Result<u64, BregaError> {
+        with_vault!(self, |conn| {
+            crate::tracking::compute_task_tracked_seconds(conn, task_sid, &now)
         })
     }
 
