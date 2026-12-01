@@ -285,6 +285,35 @@ final class BregaSwiftTests: XCTestCase {
         let cycle2 = try await ws.completeFocusCycle(sid: session.sid)
         XCTAssertEqual(cycle2.completedCycles, 2)
         XCTAssertEqual(cycle2.state, .completed)
+        XCTAssertNil(cycle2.phaseEndsAt)
+
+        // Work time was logged as focus blocks.
+        let focusBlocks = try await ws.listTimeBlocks().filter { $0.source == .pomodoro }
+        XCTAssertFalse(focusBlocks.isEmpty)
+    }
+
+    func testFocusClockAndHabitOptIn() async throws {
+        let (ws, _) = try await BregaWorkspace.create(path: makeVaultPath(), password: Self.password)
+        try await ws.setUTCOffset()
+        let config = BregaFocusConfig(workMinutes: 25, shortBreakMinutes: 5, longBreakMinutes: 15, cyclesBeforeLongBreak: 4)
+        let session = try await ws.startFocus(
+            BregaNewFocusSession(taskSid: nil, projectId: nil, plannedCycles: 1, config: config)
+        )
+        XCTAssertNotNil(session.phaseEndsAt)
+        XCTAssertEqual(session.phaseLengthMs, 25 * 60_000)
+        let paused = try await ws.pauseFocus(sid: session.sid)
+        XCTAssertNil(paused.phaseEndsAt)
+        XCTAssertEqual(paused.pausedPhase, .working)
+
+        let habit = try await ws.addHabit(
+            BregaNewHabit(
+                title: "Deep work", identity: nil, cue: nil, craving: nil, response: nil, reward: nil,
+                direction: .build, cadence: "\"daily\"", minimum: "\"boolean\"", stackAfter: nil,
+                stackDelayS: 0, areaId: nil, projectId: nil
+            )
+        )
+        let opted = try await ws.setHabitFocusCredit(sid: habit.sid, enabled: true)
+        XCTAssertTrue(opted.focusCredit)
     }
 
     // MARK: - Habits

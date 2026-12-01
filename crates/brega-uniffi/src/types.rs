@@ -276,6 +276,20 @@ pub struct BregaFocusSession {
     pub created_at: String,
     /// Last modification timestamp (RFC 3339).
     pub modified_at: String,
+    /// When the running phase ends (RFC 3339); `None` while paused or
+    /// finished. Schedule the end notification for this instant.
+    #[uniffi(default = None)]
+    pub phase_ends_at: Option<String>,
+    /// Time left in the phase when this record was read, milliseconds
+    /// (frozen while paused, 0 once a break ran out).
+    #[uniffi(default = 0)]
+    pub phase_remaining_ms: u64,
+    /// Full length of the phase, milliseconds (0 when finished).
+    #[uniffi(default = 0)]
+    pub phase_length_ms: u64,
+    /// The phase a paused session resumes into.
+    #[uniffi(default = None)]
+    pub paused_phase: Option<BregaFocusState>,
 }
 
 /// A habit.
@@ -327,6 +341,9 @@ pub struct BregaHabit {
     pub modified_at: String,
     /// Archive timestamp (RFC 3339).
     pub archived_at: Option<String>,
+    /// Whether focus time logs this habit (at most once a day).
+    #[uniffi(default = false)]
+    pub focus_credit: bool,
 }
 
 /// A habit log entry.

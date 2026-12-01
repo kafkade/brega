@@ -275,7 +275,26 @@ impl From<BregaFocusConfig> for FocusConfig {
 
 impl From<FocusSession> for BregaFocusSession {
     fn from(s: FocusSession) -> Self {
+        Self::at(s, time::OffsetDateTime::now_utc())
+    }
+}
+
+impl BregaFocusSession {
+    /// The session as seen at `now` (for the remaining time).
+    pub(crate) fn at(s: FocusSession, now: time::OffsetDateTime) -> Self {
+        let ms = |d: time::Duration| u64::try_from(d.whole_milliseconds()).unwrap_or(0);
+        let phase_ends_at = s.phase_ends_at().map(format_ts);
+        let phase_remaining_ms = s.remaining_at(now).map_or(0, ms);
+        let phase_length_ms = s.phase_length().map_or(0, ms);
+        let paused_phase = (s.state == brega_core::domain::focus::FocusState::Paused)
+            .then(|| s.phase())
+            .flatten()
+            .map(Into::into);
         Self {
+            phase_ends_at,
+            phase_remaining_ms,
+            phase_length_ms,
+            paused_phase,
             id: uuid_str(s.id),
             sid: s.sid,
             started_at: format_ts(s.started_at),
@@ -319,6 +338,7 @@ impl From<Habit> for BregaHabit {
             created_at: format_ts(h.created_at),
             modified_at: format_ts(h.modified_at),
             archived_at: format_optional_ts(h.archived_at),
+            focus_credit: h.focus_credit,
         }
     }
 }

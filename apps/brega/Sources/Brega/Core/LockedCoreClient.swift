@@ -33,11 +33,13 @@ struct LockedCoreClient: CoreClient {
 
     func startFocus(taskId: String?, cycles: UInt32) async throws -> FocusSessionItem { throw CoreClientError.vaultLocked }
     func focusStatus() async throws -> FocusSessionItem? { throw CoreClientError.vaultLocked }
-    func completeFocusCycle() async throws -> FocusSessionItem { throw CoreClientError.vaultLocked }
-    func skipBreak() async throws -> FocusSessionItem { throw CoreClientError.vaultLocked }
-    func pauseFocus() async throws -> FocusSessionItem { throw CoreClientError.vaultLocked }
-    func resumeFocus() async throws -> FocusSessionItem { throw CoreClientError.vaultLocked }
-    func abortFocus() async throws -> FocusSessionItem { throw CoreClientError.vaultLocked }
+    func completeFocusCycle(sid: UInt32) async throws -> FocusSessionItem { throw CoreClientError.vaultLocked }
+    func skipBreak(sid: UInt32) async throws -> FocusSessionItem { throw CoreClientError.vaultLocked }
+    func pauseFocus(sid: UInt32) async throws -> FocusSessionItem { throw CoreClientError.vaultLocked }
+    func resumeFocus(sid: UInt32) async throws -> FocusSessionItem { throw CoreClientError.vaultLocked }
+    func abortFocus(sid: UInt32) async throws -> FocusSessionItem { throw CoreClientError.vaultLocked }
+    func updateTimeZone() async throws { throw CoreClientError.vaultLocked }
+    func setHabitFocusCredit(id: String, enabled: Bool) async throws -> HabitItem { throw CoreClientError.vaultLocked }
 
     func listHabits() async throws -> [HabitItem] { throw CoreClientError.vaultLocked }
     func addHabit(title: String, identity: String?) async throws -> HabitItem { throw CoreClientError.vaultLocked }

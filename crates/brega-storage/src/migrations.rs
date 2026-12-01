@@ -122,6 +122,11 @@ pub const ALL: &[Migration] = &[
         name: "retained_events",
         sql: include_str!("migrations/0019_retained_events.sql"),
     },
+    Migration {
+        version: 20,
+        name: "focus_clock",
+        sql: include_str!("migrations/0020_focus_clock.sql"),
+    },
 ];
 
 /// Compute the sha-256 hex digest of `sql`.
@@ -242,6 +247,37 @@ mod tests {
     }
 
     #[test]
+    fn focus_clock_migration_keeps_rows_and_adds_null_columns() {
+        let mut conn = Connection::open_in_memory().expect("open");
+        migrate_to(&mut conn, 19);
+        conn.execute_batch(
+            "INSERT INTO focus_sessions (id, sid, started_at, planned_cycles, completed_cycles,
+                                         state, config_snapshot, created_at, modified_at)
+             VALUES (x'01', 1, '2026-01-01T00:00:00Z', 1, 0, 'working', '{}',
+                     '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
+             INSERT INTO habits (id, sid, title, direction, cadence, minimum, created_at, modified_at)
+             VALUES (x'02', 1, 'read', 'build', '\"daily\"', '\"boolean\"',
+                     '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');",
+        )
+        .expect("seed v19");
+        let focus_before = dump(&conn, "SELECT * FROM focus_sessions");
+        let habits_before = dump(&conn, "SELECT * FROM habits");
+
+        assert_eq!(migrate(&mut conn).expect("migrate"), 20);
+
+        // New columns are appended and NULL, so sync sees no change (R-13).
+        let focus_after = dump(&conn, "SELECT * FROM focus_sessions");
+        let (old, new) = focus_after[0].split_at(focus_before[0].len());
+        assert_eq!(old, &focus_before[0][..]);
+        assert!(new.iter().all(|v| *v == rusqlite::types::Value::Null));
+        assert_eq!(new.len(), 4);
+        let habits_after = dump(&conn, "SELECT * FROM habits");
+        let (old, new) = habits_after[0].split_at(habits_before[0].len());
+        assert_eq!(old, &habits_before[0][..]);
+        assert_eq!(new, &[rusqlite::types::Value::Null]);
+    }
+
+    #[test]
     fn planning_migrations_keep_existing_rows_unchanged() {
         let mut conn = Connection::open_in_memory().expect("open");
         migrate_to(&mut conn, 15);
@@ -257,7 +293,7 @@ mod tests {
         let tasks_before = dump(&conn, "SELECT * FROM tasks");
         let areas_before = dump(&conn, "SELECT * FROM areas");
 
-        assert_eq!(migrate(&mut conn).expect("migrate"), 19);
+        assert_eq!(migrate(&mut conn).expect("migrate"), 20);
 
         let tasks_after = dump(
             &conn,

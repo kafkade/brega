@@ -191,7 +191,12 @@ extension BregaFocusSession {
             state: state.asModel,
             workMinutes: config.workMinutes,
             shortBreakMinutes: config.shortBreakMinutes,
-            longBreakMinutes: config.longBreakMinutes
+            longBreakMinutes: config.longBreakMinutes,
+            cyclesBeforeLongBreak: config.cyclesBeforeLongBreak,
+            phaseEndsAt: BregaDate.parse(phaseEndsAt),
+            remainingWhenRead: TimeInterval(phaseRemainingMs) / 1000,
+            phaseLength: TimeInterval(phaseLengthMs) / 1000,
+            pausedPhase: pausedPhase?.asModel
         )
     }
 }
@@ -211,7 +216,8 @@ extension BregaHabit {
             levelName: levelName,
             areaId: areaId,
             createdAt: BregaDate.parse(createdAt) ?? Date(),
-            archivedAt: BregaDate.parse(archivedAt)
+            archivedAt: BregaDate.parse(archivedAt),
+            focusCredit: focusCredit
         )
     }
 }

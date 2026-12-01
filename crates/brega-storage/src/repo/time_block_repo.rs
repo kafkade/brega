@@ -36,8 +36,12 @@ pub fn insert(conn: &Connection, new: &NewTimeBlock) -> Result<TimeBlock, Error>
     )
 }
 
-/// Start a timer: stop every running block, then insert a new running one,
-/// all at the same instant and atomically, so at most one timer runs (R-04).
+/// Start a timer, stopping whatever else is tracked.
+///
+/// Stops every running block and active focus session (crediting its
+/// work), then inserts a new running block, all at the same
+/// instant and atomically, so one thing is tracked at a time (R-04).
+/// `offset` is the device's UTC offset, for focus habit credit.
 ///
 /// Returns the stopped blocks and the started one. More than one block can
 /// be running after sync merges timers started on two devices; all stop.
@@ -45,16 +49,15 @@ pub fn insert(conn: &Connection, new: &NewTimeBlock) -> Result<TimeBlock, Error>
 /// # Errors
 /// Returns [`crate::Error::Sqlite`] on write failures and
 /// [`crate::Error::Core`] if stored UUID or timestamp data is invalid.
-pub fn start(conn: &Connection, new: &NewTimeBlock) -> Result<StartedTimer, Error> {
+pub fn start(
+    conn: &Connection,
+    new: &NewTimeBlock,
+    offset: time::UtcOffset,
+) -> Result<StartedTimer, Error> {
     super::in_savepoint(conn, || {
         let now = OffsetDateTime::now_utc();
-        let running = list_running(conn)?;
-        let mut stopped = Vec::with_capacity(running.len());
-        for block in running {
-            // A block started "after now" on a device with a skewed clock
-            // stops empty rather than ending before it starts.
-            stopped.push(stop_at(conn, block.sid, now.max(block.start_ts))?);
-        }
+        let stopped = stop_all_running(conn, now)?;
+        super::focus_repo::stop_active(conn, None, now, offset)?;
         let started = insert_block(
             conn,
             &InsertTimeBlockInput {
@@ -79,6 +82,87 @@ pub struct StartedTimer {
     pub stopped: Vec<TimeBlock>,
     /// The new running block.
     pub started: TimeBlock,
+}
+
+/// Stop every running block at `now` (only those on `task_id` when given).
+///
+/// # Errors
+/// Returns [`crate::Error::Sqlite`] on write failures and
+/// [`crate::Error::Core`] if stored data is invalid.
+pub fn stop_running(
+    conn: &Connection,
+    task_id: Option<Uuid>,
+    now: OffsetDateTime,
+) -> Result<Vec<TimeBlock>, Error> {
+    let mut stopped = Vec::new();
+    for block in list_running(conn)?
+        .into_iter()
+        .filter(|b| task_id.is_none_or(|t| b.task_id == Some(t)))
+    {
+        // A block started "after now" on a device with a skewed clock stops
+        // empty rather than ending before it starts.
+        stopped.push(stop_at(conn, block.sid, now.max(block.start_ts))?);
+    }
+    Ok(stopped)
+}
+
+/// Stop every running block at `now`.
+///
+/// # Errors
+/// As [`stop_running`].
+pub fn stop_all_running(conn: &Connection, now: OffsetDateTime) -> Result<Vec<TimeBlock>, Error> {
+    stop_running(conn, None, now)
+}
+
+/// Log a finished block with a caller-chosen id (focus credit).
+///
+/// Skipped when a block with that id exists: logging the same credit twice, or on two
+/// devices, keeps one block. Returns whether it was inserted. The row's
+/// `created_at`/`modified_at` are `end_ts`, so two devices write it
+/// identically.
+///
+/// # Errors
+/// Returns [`crate::Error::InvalidState`] when `end_ts` precedes `start_ts`,
+/// [`crate::Error::Sqlite`] on write failures.
+pub fn insert_credited(
+    conn: &Connection,
+    id: Uuid,
+    new: &NewTimeBlock,
+    start_ts: OffsetDateTime,
+    end_ts: OffsetDateTime,
+) -> Result<bool, Error> {
+    if end_ts < start_ts {
+        return Err(Error::InvalidState("time block end precedes start"));
+    }
+    let exists: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM time_blocks WHERE id = ?1)",
+        params![uuid_to_blob(id)],
+        |r| r.get(0),
+    )?;
+    if exists {
+        return Ok(false);
+    }
+    let sid = sid_repo::next_sid(conn, SidKind::Block)?;
+    let end_text = format_timestamp(end_ts)?;
+    conn.execute(
+        "INSERT INTO time_blocks (
+             id, sid, title, start_ts, end_ts, project_id, task_id, notes,
+             source, billable, created_at, modified_at
+         )
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 0, ?5, ?5)",
+        params![
+            uuid_to_blob(id),
+            i64::from(sid),
+            new.title,
+            format_timestamp(start_ts)?,
+            end_text,
+            new.project_id.map(uuid_to_blob),
+            new.task_id.map(uuid_to_blob),
+            new.notes,
+            new.source.as_str(),
+        ],
+    )?;
+    Ok(true)
 }
 
 fn list_running(conn: &Connection) -> Result<Vec<TimeBlock>, Error> {
@@ -554,7 +638,7 @@ mod tests {
         )
         .unwrap();
 
-        let result = start(&conn, &new_block()).unwrap();
+        let result = start(&conn, &new_block(), time::UtcOffset::UTC).unwrap();
         let mut stopped: Vec<u32> = result.stopped.iter().map(|b| b.sid).collect();
         stopped.sort_unstable();
         assert_eq!(stopped, vec![first.sid, second.sid]);
@@ -576,7 +660,7 @@ mod tests {
             [ahead.sid],
         )
         .unwrap();
-        let result = start(&conn, &new_block()).unwrap();
+        let result = start(&conn, &new_block(), time::UtcOffset::UTC).unwrap();
         let stopped = &result.stopped[0];
         assert_eq!(stopped.duration(), Some(Duration::ZERO));
     }

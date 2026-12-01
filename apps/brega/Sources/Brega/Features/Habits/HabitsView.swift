@@ -14,8 +14,9 @@ struct HabitsView: View {
             }
         }
         .navigationTitle("Habits")
-        .task {
-            let vm = HabitsViewModel(client: appState.client)
+        .task(id: appState.dataVersion) {
+            // Reload after changes elsewhere, e.g. focus logging a habit.
+            let vm = viewModel ?? HabitsViewModel(client: appState.client)
             viewModel = vm
             await vm.load()
         }

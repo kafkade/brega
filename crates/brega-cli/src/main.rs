@@ -290,7 +290,7 @@ fn dispatch_command(
         Commands::Report(args) => run_report_cmd(conn, &args.command, active_context),
         Commands::Context(args) => run_context_cmd(conn, &args.command),
         Commands::Time(args) => run_time_cmd(conn, &args.command, &cfg.time, prior_activity),
-        Commands::Focus(args) => run_focus_cmd(conn, &args.command, cfg, prior_activity),
+        Commands::Focus(args) => run_focus_cmd(conn, &args.command, cfg),
         Commands::Habit(args) => run_habit_cmd(conn, &args.command),
         Commands::Uda(args) => run_uda_cmd(conn, &args.command, cfg),
         Commands::Checklist(args) => run_checklist_cmd(conn, &args.command),
@@ -2285,7 +2285,6 @@ fn run_focus_cmd(
     conn: &Connection,
     cmd: &commands::focus::FocusCommand,
     cfg: &config::Config,
-    prior_activity: Option<time::OffsetDateTime>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     match cmd {
         FocusCommand::Start {
@@ -2303,7 +2302,7 @@ fn run_focus_cmd(
             *long_break,
             &cfg.focus,
         ),
-        FocusCommand::Done => run_focus_done(conn, &cfg.time, prior_activity),
+        FocusCommand::Done => run_focus_done(conn),
         FocusCommand::SkipBreak => run_focus_skip_break(conn),
         FocusCommand::Pause => run_focus_pause(conn),
         FocusCommand::Resume => run_focus_resume(conn),
@@ -2372,18 +2371,22 @@ fn run_focus_start(
     Ok(())
 }
 
-fn run_focus_done(
-    conn: &Connection,
-    time_cfg: &config::Time,
-    prior_activity: Option<time::OffsetDateTime>,
-) -> Result<(), Box<dyn std::error::Error>> {
+fn run_focus_done(conn: &Connection) -> Result<(), Box<dyn std::error::Error>> {
     let Some(active) = brega_storage::repo::focus_repo::get_active(conn)? else {
         println!("{}", tr!("focus-none-active"));
         return Ok(());
     };
 
-    let session = brega_storage::repo::focus_repo::complete_cycle(conn, active.sid)?;
-    log_focus_time_block(conn, &active, time_cfg, prior_activity)?;
+    // The repository logs the focused time. If the interval already ran out,
+    // it completed at its deadline; report where the session is now.
+    let session = match brega_storage::repo::focus_repo::complete_cycle(conn, active.sid) {
+        Ok(session) => session,
+        Err(brega_storage::Error::InvalidState(_)) => {
+            brega_storage::repo::focus_repo::get_by_sid(conn, active.sid)?
+                .ok_or(brega_storage::Error::NotFound)?
+        }
+        Err(e) => return Err(e.into()),
+    };
     if session.state.is_terminal() {
         notify(
             &tr!("focus-notify-complete-title"),
@@ -2608,57 +2611,6 @@ fn run_focus_history(conn: &Connection, task_sid: u32) -> Result<(), Box<dyn std
         );
     }
     Ok(())
-}
-
-fn log_focus_time_block(
-    conn: &Connection,
-    session: &brega_core::domain::focus::FocusSession,
-    time_cfg: &config::Time,
-    prior_activity: Option<time::OffsetDateTime>,
-) -> Result<(), Box<dyn std::error::Error>> {
-    let end_ts = time::OffsetDateTime::now_utc();
-    let start_ts = end_ts - time::Duration::minutes(i64::from(session.config.work_minutes));
-    let title = focus_time_block_title(conn, session)?;
-
-    // Idle detection: trim (or split out) any idle tail of the work interval so
-    // an unattended Pomodoro doesn't over-count focused time.
-    let decision = resolve_idle_decision(time_cfg, start_ts, prior_activity, end_ts)?;
-    let block_end = decision.as_ref().map_or(end_ts, |d| d.outcome.block_end);
-
-    if block_end > start_ts {
-        let block = brega_core::domain::time_block::NewTimeBlock {
-            title,
-            task_id: session.task_id,
-            project_id: session.project_id,
-            notes: None,
-            source: brega_core::domain::time_block::BlockSource::Pomodoro,
-        };
-        let _ = brega_storage::repo::time_block_repo::insert_completed(
-            conn, &block, start_ts, block_end,
-        )?;
-    }
-
-    if let Some(d) = &decision {
-        if let Some(spill) = d.outcome.spillover {
-            let source_title = focus_time_block_title(conn, session)?;
-            record_idle_block(conn, &source_title, session.task_id, spill)?;
-        }
-        print_idle_outcome(d);
-    }
-    Ok(())
-}
-
-fn focus_time_block_title(
-    conn: &Connection,
-    session: &brega_core::domain::focus::FocusSession,
-) -> Result<String, Box<dyn std::error::Error>> {
-    if let Some(task_id) = session.task_id
-        && let Some(task) = brega_storage::repo::task_repo::get_by_id(conn, task_id)?
-    {
-        return Ok(task.title);
-    }
-
-    Ok(format!("Focus #{}", session.sid))
 }
 
 fn run_time_cmd(

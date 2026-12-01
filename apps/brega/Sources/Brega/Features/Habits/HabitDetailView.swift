@@ -2,7 +2,11 @@ import SwiftUI
 
 /// Habit detail view — shows identity, streak, level, and stats.
 struct HabitDetailView: View {
+    @Environment(AppState.self) private var appState
     let habit: HabitItem
+
+    @State private var focusCredit: Bool?
+    @State private var error: String?
 
     var body: some View {
         List {
@@ -55,7 +59,38 @@ struct HabitDetailView: View {
                 LabeledContent("Best streak", value: "\(habit.streakBest) days")
                 LabeledContent("Direction", value: habit.direction == .build ? "Build" : "Break")
             }
+
+            if habit.direction == .build {
+                Section {
+                    Toggle("Focus sessions count toward this habit", isOn: Binding(
+                        get: { focusCredit ?? habit.focusCredit },
+                        set: { setFocusCredit($0) }
+                    ))
+                    .accessibilityIdentifier("habitFocusCredit")
+                    if let error {
+                        Label(error, systemImage: "exclamationmark.triangle.fill")
+                            .foregroundStyle(BregaTheme.Colors.destructive)
+                    }
+                } footer: {
+                    Text("Any focus time logs this habit for the day, unless it's already logged.")
+                }
+            }
         }
         .navigationTitle(habit.title)
+    }
+
+    private func setFocusCredit(_ enabled: Bool) {
+        let previous = focusCredit ?? habit.focusCredit
+        focusCredit = enabled
+        Task {
+            do {
+                focusCredit = try await appState.client.setHabitFocusCredit(id: habit.id, enabled: enabled).focusCredit
+                error = nil
+                appState.dataDidChange()
+            } catch {
+                focusCredit = previous
+                self.error = error.localizedDescription
+            }
+        }
     }
 }

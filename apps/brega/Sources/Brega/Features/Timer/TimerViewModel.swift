@@ -25,11 +25,23 @@ final class TimerViewModel {
 
     // Focus state
     var activeFocus: FocusSessionItem?
-    var focusCycles: UInt32 = 4
+    /// Title of the task the active session is on.
+    var focusTaskTitle: String?
+    var focusCycles: UInt32 = AppState.defaultFocusCycles
+    private let beginFocus: @MainActor (String?, UInt32) async throws -> FocusSessionItem
 
-    init(client: any CoreClient, onChange: @escaping @MainActor () -> Void = {}) {
+    /// `beginFocus` starts a session (the app asks for notification
+    /// permission first); by default it calls the client.
+    init(
+        client: any CoreClient,
+        onChange: @escaping @MainActor () -> Void = {},
+        beginFocus: (@MainActor (String?, UInt32) async throws -> FocusSessionItem)? = nil
+    ) {
         self.client = client
         self.onChange = onChange
+        self.beginFocus = beginFocus ?? { [client] taskId, cycles in
+            try await client.startFocus(taskId: taskId, cycles: cycles)
+        }
     }
 
     func load() async {
@@ -40,6 +52,11 @@ final class TimerViewModel {
             recentBlocks = try await client.listTimeBlocks().filter { !$0.isRunning }
             totals = try await client.timeTotals(period)
             activeFocus = try await client.focusStatus()
+            if let taskId = activeFocus?.taskId {
+                focusTaskTitle = try await client.getTask(id: taskId)?.title
+            } else {
+                focusTaskTitle = nil
+            }
         } catch {
             self.error = error.localizedDescription
         }
@@ -96,35 +113,34 @@ final class TimerViewModel {
     // MARK: Focus actions
 
     func startFocus() async {
+        error = nil
         do {
-            activeFocus = try await client.startFocus(taskId: nil, cycles: focusCycles)
+            activeFocus = try await beginFocus(nil, focusCycles)
+            focusTaskTitle = nil
+            onChange()
         } catch {
             self.error = error.localizedDescription
         }
     }
 
-    func completeCycle() async {
-        do { activeFocus = try await client.completeFocusCycle() } catch { self.error = error.localizedDescription }
-    }
+    func completeCycle() async { await focusCommand { try await self.client.completeFocusCycle(sid: $0) } }
+    func skipBreak() async { await focusCommand { try await self.client.skipBreak(sid: $0) } }
+    func pauseFocus() async { await focusCommand { try await self.client.pauseFocus(sid: $0) } }
+    func resumeFocus() async { await focusCommand { try await self.client.resumeFocus(sid: $0) } }
+    func abortFocus() async { await focusCommand { try await self.client.abortFocus(sid: $0) } }
 
-    func skipBreak() async {
-        do { activeFocus = try await client.skipBreak() } catch { self.error = error.localizedDescription }
-    }
-
-    func pauseFocus() async {
-        do { activeFocus = try await client.pauseFocus() } catch { self.error = error.localizedDescription }
-    }
-
-    func resumeFocus() async {
-        do { activeFocus = try await client.resumeFocus() } catch { self.error = error.localizedDescription }
-    }
-
-    func abortFocus() async {
+    /// Run a command on the session shown. If it no longer fits (the phase
+    /// ended meanwhile), show where the session is now.
+    private func focusCommand(_ body: (UInt32) async throws -> FocusSessionItem) async {
+        guard let sid = activeFocus?.sid else { return }
+        error = nil
         do {
-            _ = try await client.abortFocus()
-            activeFocus = nil
+            let session = try await body(sid)
+            activeFocus = session.state.isFinished ? nil : session
         } catch {
-            self.error = error.localizedDescription
+            activeFocus = try? await client.focusStatus()
         }
+        onChange()
     }
 }
+

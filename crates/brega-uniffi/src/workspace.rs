@@ -12,10 +12,11 @@
 //! runtime so Swift callers can `await` without blocking the main thread.
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::{Arc, Mutex};
 
 use brega_core::domain::area::NewArea;
-use brega_core::domain::focus::{FocusConfig, NewFocusSession};
+use brega_core::domain::focus::{FocusCommand, FocusConfig, NewFocusSession};
 use brega_core::domain::habit::NewHabit;
 use brega_core::domain::project::NewProject;
 use brega_core::domain::task::TaskStatus;
@@ -67,10 +68,7 @@ pub fn init_workspace(path: String, password: Vec<u8>) -> Result<WorkspaceInit, 
     let (vault, secret_key) = brega_storage::init(&PathBuf::from(&path), &password)?;
     let account_id = vault.header().account_id;
     let kit = secret_key.to_emergency_kit(account_id.as_bytes());
-    let workspace = Arc::new(Workspace {
-        vault: Mutex::new(Some(vault)),
-        path,
-    });
+    let workspace = Arc::new(Workspace::new(vault, path));
     Ok(WorkspaceInit {
         workspace,
         secret_key: kit,
@@ -126,10 +124,7 @@ pub fn open_workspace(
             other => BregaError::from(other),
         },
     )?;
-    Ok(Arc::new(Workspace {
-        vault: Mutex::new(Some(vault)),
-        path,
-    }))
+    Ok(Arc::new(Workspace::new(vault, path)))
 }
 
 // ── Workspace object ─────────────────────────────────────────────────
@@ -143,6 +138,9 @@ pub fn open_workspace(
 pub struct Workspace {
     vault: Mutex<Option<OpenVault>>,
     path: String,
+    /// The device's UTC offset in seconds, set by the app; the local day
+    /// for focus habit credit.
+    utc_offset_s: AtomicI32,
 }
 
 impl core::fmt::Debug for Workspace {
@@ -159,10 +157,21 @@ impl core::fmt::Debug for Workspace {
 impl Workspace {
     /// Wrap an already-open vault.
     pub(crate) fn from_vault(vault: OpenVault, path: String) -> Arc<Self> {
-        Arc::new(Self {
+        Arc::new(Self::new(vault, path))
+    }
+
+    const fn new(vault: OpenVault, path: String) -> Self {
+        Self {
             vault: Mutex::new(Some(vault)),
             path,
-        })
+            utc_offset_s: AtomicI32::new(0),
+        }
+    }
+
+    /// The device's UTC offset as last set (UTC until then).
+    fn utc_offset(&self) -> time::UtcOffset {
+        time::UtcOffset::from_whole_seconds(self.utc_offset_s.load(Ordering::Relaxed))
+            .unwrap_or(time::UtcOffset::UTC)
     }
 
     /// Lock the vault mutex.
@@ -246,6 +255,21 @@ impl Workspace {
         body: impl FnOnce(&brega_core::vault::VaultHeader) -> Result<T, BregaError>,
     ) -> Result<T, BregaError> {
         self.with_open_vault(|vault| body(vault.header()))
+    }
+
+    /// Apply a focus command to session `sid` now.
+    fn focus_command(
+        &self,
+        sid: u32,
+        command: brega_core::domain::focus::FocusCommand,
+    ) -> Result<BregaFocusSession, BregaError> {
+        let offset = self.utc_offset();
+        let now = time::OffsetDateTime::now_utc();
+        with_vault!(self, |conn| {
+            brega_storage::repo::focus_repo::apply(conn, sid, command, now, offset)
+                .map(|s| BregaFocusSession::at(s, now))
+                .map_err(Into::into)
+        })
     }
 }
 
@@ -454,12 +478,13 @@ impl Workspace {
 
     /// Mark a task as done.
     pub fn complete_task(&self, sid: u32) -> Result<BregaTask, BregaError> {
+        let offset = self.utc_offset();
         with_vault!(self, |conn| {
-            brega_storage::repo::task_repo::set_status(
+            brega_storage::repo::task_repo::complete(
                 conn,
                 sid,
-                TaskStatus::Done,
                 &brega_core::domain::urgency::UrgencyConfig::default(),
+                offset,
             )
             .map(Into::into)
             .map_err(Into::into)
@@ -597,8 +622,8 @@ impl Workspace {
 
     // ── Time tracking ────────────────────────────────────────────────
 
-    /// Start a running timer, stopping any running one first (at most one
-    /// timer runs; R-04). Returns the new timer.
+    /// Start a running timer, stopping any running timer or focus session
+    /// first (one thing is tracked at a time; R-04). Returns the new timer.
     pub fn start_timer(&self, input: BregaNewTimeBlock) -> Result<BregaTimeBlock, BregaError> {
         let task_id = if let Some(task_sid) = input.task_sid {
             with_vault!(self, |conn| {
@@ -619,7 +644,7 @@ impl Workspace {
             source: BlockSource::Timer,
         };
         with_vault!(self, |conn| {
-            brega_storage::repo::time_block_repo::start(conn, &core_input)
+            brega_storage::repo::time_block_repo::start(conn, &core_input, self.utc_offset())
                 .map(|s| s.started.into())
                 .map_err(Into::into)
         })
@@ -679,7 +704,19 @@ impl Workspace {
 
     // ── Focus sessions ───────────────────────────────────────────────
 
-    /// Start a new focus (Pomodoro) session.
+    /// Set the device's UTC offset (seconds east of UTC), used for the
+    /// local day of focus habit credit. Call on unlock and whenever the app
+    /// becomes active (the time zone may have changed).
+    pub fn set_utc_offset(&self, seconds: i32) -> Result<(), BregaError> {
+        time::UtcOffset::from_whole_seconds(seconds).map_err(|_| BregaError::InvalidInput {
+            message: format!("not a UTC offset: {seconds} s"),
+        })?;
+        self.utc_offset_s.store(seconds, Ordering::Relaxed);
+        Ok(())
+    }
+
+    /// Start a focus session now, stopping any running timer or other
+    /// focus session first (their time is credited).
     pub fn start_focus(
         &self,
         input: BregaNewFocusSession,
@@ -701,74 +738,56 @@ impl Workspace {
             planned_cycles: input.planned_cycles,
             config: FocusConfig::from(input.config),
         };
+        let offset = self.utc_offset();
+        let now = time::OffsetDateTime::now_utc();
         with_vault!(self, |conn| {
-            brega_storage::repo::focus_repo::insert(conn, &core_input)
-                .map(Into::into)
+            brega_storage::repo::focus_repo::start(conn, &core_input, now, offset)
+                .map(|s| BregaFocusSession::at(s, now))
                 .map_err(Into::into)
         })
     }
 
-    /// Get the currently active (non-terminal) focus session, if any.
+    /// The active focus session, if any, brought up to now first: a work
+    /// interval that ran out (e.g. while the app was suspended) completes at
+    /// its deadline and its time is credited.
     pub fn focus_status(&self) -> Result<Option<BregaFocusSession>, BregaError> {
+        let offset = self.utc_offset();
+        let now = time::OffsetDateTime::now_utc();
         with_vault!(self, |conn| {
-            brega_storage::repo::focus_repo::get_active(conn)
-                .map(|o| o.map(Into::into))
+            brega_storage::repo::focus_repo::reconcile_active(conn, now, offset)
+                .map(|o| o.map(|s| BregaFocusSession::at(s, now)))
                 .map_err(Into::into)
         })
     }
 
-    /// Complete the current work cycle and transition to the next state.
+    /// Finish the current work interval now and move to the next phase.
     pub fn complete_focus_cycle(&self, sid: u32) -> Result<BregaFocusSession, BregaError> {
-        with_vault!(self, |conn| {
-            brega_storage::repo::focus_repo::complete_cycle(conn, sid)
-                .map(Into::into)
-                .map_err(Into::into)
-        })
+        self.focus_command(sid, FocusCommand::CompleteCycle)
     }
 
-    /// Skip the current break and start the next work cycle.
+    /// Skip (or end) the break and start the next work interval.
     pub fn skip_focus_break(&self, sid: u32) -> Result<BregaFocusSession, BregaError> {
-        with_vault!(self, |conn| {
-            brega_storage::repo::focus_repo::start_work(conn, sid)
-                .map(Into::into)
-                .map_err(Into::into)
-        })
+        self.focus_command(sid, FocusCommand::StartWork)
     }
 
-    /// Pause a running focus session.
+    /// Pause the current phase; work time so far is credited.
     pub fn pause_focus(&self, sid: u32) -> Result<BregaFocusSession, BregaError> {
-        with_vault!(self, |conn| {
-            brega_storage::repo::focus_repo::pause(conn, sid)
-                .map(Into::into)
-                .map_err(Into::into)
-        })
+        self.focus_command(sid, FocusCommand::Pause)
     }
 
-    /// Resume a paused focus session.
+    /// Resume the paused phase where it left off.
     pub fn resume_focus(&self, sid: u32) -> Result<BregaFocusSession, BregaError> {
-        with_vault!(self, |conn| {
-            brega_storage::repo::focus_repo::resume(conn, sid)
-                .map(Into::into)
-                .map_err(Into::into)
-        })
+        self.focus_command(sid, FocusCommand::Resume)
     }
 
-    /// Abort a focus session.
+    /// Stop a focus session early; work time so far is credited.
     pub fn abort_focus(&self, sid: u32) -> Result<BregaFocusSession, BregaError> {
-        with_vault!(self, |conn| {
-            brega_storage::repo::focus_repo::abort(conn, sid)
-                .map(Into::into)
-                .map_err(Into::into)
-        })
+        self.focus_command(sid, FocusCommand::Stop)
     }
 
-    /// Mark a focus session as completed.
+    /// End a focus session as completed; work time so far is credited.
     pub fn finish_focus(&self, sid: u32) -> Result<BregaFocusSession, BregaError> {
-        with_vault!(self, |conn| {
-            brega_storage::repo::focus_repo::finish(conn, sid)
-                .map(Into::into)
-                .map_err(Into::into)
-        })
+        self.focus_command(sid, FocusCommand::Finish)
     }
 
     // ── Habits ───────────────────────────────────────────────────────
@@ -840,6 +859,20 @@ impl Workspace {
     pub fn archive_habit(&self, sid: u32) -> Result<(), BregaError> {
         with_vault!(self, |conn| {
             brega_storage::repo::habit_repo::archive(conn, sid).map_err(Into::into)
+        })
+    }
+
+    /// Opt a habit in or out of focus credit: when on, focus time logs it
+    /// (at most once a day). Only habits to build can opt in.
+    pub fn set_habit_focus_credit(
+        &self,
+        sid: u32,
+        enabled: bool,
+    ) -> Result<BregaHabit, BregaError> {
+        with_vault!(self, |conn| {
+            brega_storage::repo::habit_repo::set_focus_credit(conn, sid, enabled)
+                .map(Into::into)
+                .map_err(Into::into)
         })
     }
 }
@@ -974,10 +1007,7 @@ impl PairingAcceptSession {
         if let Some(label) = &device_label {
             sync::set_device_label(&vault, label)?;
         }
-        Ok(Arc::new(Workspace {
-            vault: Mutex::new(Some(vault)),
-            path,
-        }))
+        Ok(Arc::new(Workspace::new(vault, path)))
     }
 }
 

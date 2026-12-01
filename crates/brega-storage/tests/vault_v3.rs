@@ -142,6 +142,11 @@ fn opening_applies_new_migrations_to_an_encrypted_vault() {
         .execute_batch(
             "DROP TABLE task_reschedules;
              DROP TABLE sync_retained_events;
+             ALTER TABLE focus_sessions DROP COLUMN phase_started_at;
+             ALTER TABLE focus_sessions DROP COLUMN phase_elapsed_ms;
+             ALTER TABLE focus_sessions DROP COLUMN paused_phase;
+             ALTER TABLE focus_sessions DROP COLUMN clock_at;
+             ALTER TABLE habits DROP COLUMN focus_credit;
              DELETE FROM schema_migrations WHERE version >= 18;
              PRAGMA user_version = 17;",
         )
@@ -153,7 +158,7 @@ fn opening_applies_new_migrations_to_an_encrypted_vault() {
         .connection()
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 19);
+    assert_eq!(version, 20);
     v.connection()
         .execute_batch("SELECT count(*) FROM task_reschedules")
         .expect("migrated table exists");

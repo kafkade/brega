@@ -614,6 +614,7 @@ mod tests {
             created_at: time::OffsetDateTime::UNIX_EPOCH,
             modified_at: time::OffsetDateTime::UNIX_EPOCH,
             archived_at: None,
+            focus_credit: false,
         }
     }
 

@@ -47,18 +47,26 @@ protocol CoreClient: Sendable {
     func trackedTime(taskId: String) async throws -> TimeInterval
 
     // MARK: Focus
+    /// Start a focus session, stopping any running timer or focus session.
     func startFocus(taskId: String?, cycles: UInt32) async throws -> FocusSessionItem
+    /// The active session, brought up to now by the core: a work interval
+    /// that ran out completes at its deadline and its time is logged.
     func focusStatus() async throws -> FocusSessionItem?
-    func completeFocusCycle() async throws -> FocusSessionItem
-    func skipBreak() async throws -> FocusSessionItem
-    func pauseFocus() async throws -> FocusSessionItem
-    func resumeFocus() async throws -> FocusSessionItem
-    func abortFocus() async throws -> FocusSessionItem
+    // Commands name the session shown, so a stale tap can't act on another.
+    func completeFocusCycle(sid: UInt32) async throws -> FocusSessionItem
+    func skipBreak(sid: UInt32) async throws -> FocusSessionItem
+    func pauseFocus(sid: UInt32) async throws -> FocusSessionItem
+    func resumeFocus(sid: UInt32) async throws -> FocusSessionItem
+    func abortFocus(sid: UInt32) async throws -> FocusSessionItem
+    /// Tell the core the device's current UTC offset (for the habit day).
+    func updateTimeZone() async throws
 
     // MARK: Habits
     func listHabits() async throws -> [HabitItem]
     func addHabit(title: String, identity: String?) async throws -> HabitItem
     func logHabit(id: String, notes: String?) async throws -> HabitEntryItem
+    /// Opt a habit in or out of focus credit (habits to build only).
+    func setHabitFocusCredit(id: String, enabled: Bool) async throws -> HabitItem
 
     // MARK: Vault
     func vaultPath() -> String

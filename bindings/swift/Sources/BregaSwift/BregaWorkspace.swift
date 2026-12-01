@@ -410,12 +410,21 @@ public final class BregaWorkspace: @unchecked Sendable {
 
     // MARK: - Focus sessions
 
-    /// Start a new Pomodoro focus session.
+    /// Set the device's UTC offset, the local day for focus habit credit.
+    /// Call on unlock and whenever the app becomes active.
+    public func setUTCOffset(_ timeZone: TimeZone = .current, at date: Date = Date()) async throws {
+        let seconds = Int32(timeZone.secondsFromGMT(for: date))
+        try await perform { try $0.setUtcOffset(seconds: seconds) }
+    }
+
+    /// Start a focus session, stopping any running timer or other focus
+    /// session first (their time is credited).
     public func startFocus(_ input: BregaNewFocusSession) async throws -> BregaFocusSession {
         try await perform { try $0.startFocus(input: input) }
     }
 
-    /// The currently active focus session, if any.
+    /// The active focus session, if any, brought up to now first: a work
+    /// interval that ran out completes at its deadline and is credited.
     public func focusStatus() async throws -> BregaFocusSession? {
         try await perform { try $0.focusStatus() }
     }
@@ -482,6 +491,11 @@ public final class BregaWorkspace: @unchecked Sendable {
     /// Archive a habit by its short ID.
     public func archiveHabit(sid: UInt32) async throws {
         try await perform { try $0.archiveHabit(sid: sid) }
+    }
+
+    /// Opt a habit to build in or out of focus credit (at most once a day).
+    public func setHabitFocusCredit(sid: UInt32, enabled: Bool) async throws -> BregaHabit {
+        try await perform { try $0.setHabitFocusCredit(sid: sid, enabled: enabled) }
     }
 }
 

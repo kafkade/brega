@@ -85,8 +85,17 @@ struct ContentView: View {
         }
     }
 
+    /// Focus on the selected task (or on nothing in particular).
     private var startFocusAction: () -> Void {
-        { Task { _ = try? await appState.client.startFocus(taskId: appState.selectedTaskId, cycles: 4) } }
+        {
+            Task {
+                do {
+                    try await appState.startFocus(taskId: appState.selectedTaskId)
+                } catch {
+                    appState.actionError = error.localizedDescription
+                }
+            }
+        }
     }
 }
 

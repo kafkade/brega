@@ -19,7 +19,7 @@ use super::{
 use crate::Error;
 use crate::repo::sid_repo;
 
-const SELECT_HABIT_SQL: &str = "SELECT id, sid, title, identity, cue, craving, response, reward, direction, cadence, minimum, stack_after, stack_delay_s, area_id, project_id, level, xp, streak_current, streak_best, created_at, modified_at, archived_at FROM habits";
+const SELECT_HABIT_SQL: &str = "SELECT id, sid, title, identity, cue, craving, response, reward, direction, cadence, minimum, stack_after, stack_delay_s, area_id, project_id, level, xp, streak_current, streak_best, created_at, modified_at, archived_at, focus_credit FROM habits";
 const SELECT_HABIT_ENTRY_SQL: &str =
     "SELECT id, habit_id, occurred_at, amount, notes, slip, source, created_at FROM habit_entries";
 const SELECT_HABIT_SKIP_SQL: &str =
@@ -238,17 +238,26 @@ pub fn log_entry(
         ],
     )?;
 
-    let xp = if slip && habit.direction == HabitDirection::Break {
-        habit.xp
-    } else {
+    let earns_xp = !(slip && habit.direction == HabitDirection::Break);
+    record_progress(conn, &habit, earns_xp, occurred_at)?;
+    get_entry_by_id(conn, id)?.ok_or(Error::NotFound)
+}
+
+/// Add XP for a success (when `earns_xp`) and recalculate the streak.
+fn record_progress(
+    conn: &Connection,
+    habit: &Habit,
+    earns_xp: bool,
+    at: OffsetDateTime,
+) -> Result<(), Error> {
+    let xp = if earns_xp {
         habit
             .xp
             .checked_add(XP_PER_SUCCESS)
             .ok_or(Error::InvalidState("habit xp overflow"))?
+    } else {
+        habit.xp
     };
-    let level = level_for_xp(xp);
-    let modified_at_text = format_timestamp(occurred_at)?;
-
     conn.execute(
         "UPDATE habits
          SET xp = ?1,
@@ -257,14 +266,78 @@ pub fn log_entry(
          WHERE sid = ?4",
         params![
             i64::from(xp),
-            i64::from(level),
-            modified_at_text,
-            i64::from(habit_sid),
+            i64::from(level_for_xp(xp)),
+            format_timestamp(at)?,
+            i64::from(habit.sid),
         ],
     )?;
+    recalculate_streak(conn, habit.sid)?;
+    Ok(())
+}
 
-    recalculate_streak(conn, habit_sid)?;
-    get_entry_by_id(conn, id)?.ok_or(Error::NotFound)
+/// Opt a habit in or out of focus credit (R-05).
+///
+/// # Errors
+/// [`crate::Error::NotFound`] if the habit doesn't exist and
+/// [`crate::Error::InvalidState`] when opting in a habit to break.
+pub fn set_focus_credit(conn: &Connection, sid: u32, enabled: bool) -> Result<Habit, Error> {
+    let habit = get_by_sid(conn, sid)?.ok_or(Error::NotFound)?;
+    if enabled && habit.is_break() {
+        return Err(Error::InvalidState(
+            "focus time can only count toward a habit to build",
+        ));
+    }
+    conn.execute(
+        "UPDATE habits SET focus_credit = ?1, modified_at = ?2 WHERE sid = ?3",
+        params![
+            bool_to_int(enabled),
+            format_timestamp(OffsetDateTime::now_utc())?,
+            i64::from(sid),
+        ],
+    )?;
+    get_by_sid(conn, sid)?.ok_or(Error::NotFound)
+}
+
+/// Log focus time at `at` toward the habits that earn focus credit.
+///
+/// Only habits with no success yet on that local day count (`offset` is the
+/// device's UTC offset). At most one credit per habit per day, with the same entry id
+/// on every device. Returns the entries added.
+///
+/// # Errors
+/// Returns [`crate::Error::Sqlite`] on write failures and
+/// [`crate::Error::Core`] if stored data is invalid.
+pub fn credit_focus(
+    conn: &Connection,
+    at: OffsetDateTime,
+    offset: time::UtcOffset,
+) -> Result<Vec<HabitEntry>, Error> {
+    let day = at.to_offset(offset).date();
+    let mut added = Vec::new();
+    for habit in list(conn, false)?
+        .into_iter()
+        .filter(Habit::earns_focus_credit)
+    {
+        let done_today = get_entries(conn, habit.sid)?
+            .iter()
+            .any(|e| !e.slip && e.occurred_at.to_offset(offset).date() == day);
+        if done_today {
+            continue;
+        }
+        let id = habit.focus_credit_entry_id(day);
+        let at_text = format_timestamp(at)?;
+        let inserted = conn.execute(
+            "INSERT INTO habit_entries (id, habit_id, occurred_at, amount, notes, slip, source, created_at)
+             VALUES (?1, ?2, ?3, 'true', NULL, 0, 'timer', ?4)
+             ON CONFLICT(id) DO NOTHING",
+            params![uuid_to_blob(id), uuid_to_blob(habit.id), at_text, at_text],
+        )?;
+        if inserted == 1 {
+            record_progress(conn, &habit, true, at)?;
+            added.extend(get_entry_by_id(conn, id)?);
+        }
+    }
+    Ok(added)
 }
 
 /// Log an entry for a past date.
@@ -614,6 +687,7 @@ fn read_habit_row(row: &Row<'_>) -> Result<Habit, Error> {
         archived_at: parse_optional_timestamp(
             row.get::<_, Option<String>>("archived_at")?.as_deref(),
         )?,
+        focus_credit: row.get::<_, Option<i64>>("focus_credit")?.unwrap_or(0) != 0,
     })
 }
 
