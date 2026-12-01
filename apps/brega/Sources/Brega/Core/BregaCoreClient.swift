@@ -228,29 +228,28 @@ actor BregaCoreClient: CoreClient {
         try await workspace.focusStatus()?.asModel
     }
 
-    func completeFocusCycle() async throws -> FocusSessionItem {
-        let sid = try await activeFocusSid()
-        return try await workspace.completeFocusCycle(sid: sid).asModel
+    func completeFocusCycle(sid: UInt32) async throws -> FocusSessionItem {
+        try await workspace.completeFocusCycle(sid: sid).asModel
     }
 
-    func skipBreak() async throws -> FocusSessionItem {
-        let sid = try await activeFocusSid()
-        return try await workspace.skipFocusBreak(sid: sid).asModel
+    func skipBreak(sid: UInt32) async throws -> FocusSessionItem {
+        try await workspace.skipFocusBreak(sid: sid).asModel
     }
 
-    func pauseFocus() async throws -> FocusSessionItem {
-        let sid = try await activeFocusSid()
-        return try await workspace.pauseFocus(sid: sid).asModel
+    func pauseFocus(sid: UInt32) async throws -> FocusSessionItem {
+        try await workspace.pauseFocus(sid: sid).asModel
     }
 
-    func resumeFocus() async throws -> FocusSessionItem {
-        let sid = try await activeFocusSid()
-        return try await workspace.resumeFocus(sid: sid).asModel
+    func resumeFocus(sid: UInt32) async throws -> FocusSessionItem {
+        try await workspace.resumeFocus(sid: sid).asModel
     }
 
-    func abortFocus() async throws -> FocusSessionItem {
-        let sid = try await activeFocusSid()
-        return try await workspace.abortFocus(sid: sid).asModel
+    func abortFocus(sid: UInt32) async throws -> FocusSessionItem {
+        try await workspace.abortFocus(sid: sid).asModel
+    }
+
+    func updateTimeZone() async throws {
+        try await workspace.setUTCOffset()
     }
 
     // MARK: - Habits
@@ -292,6 +291,11 @@ actor BregaCoreClient: CoreClient {
         ).asModel
     }
 
+    func setHabitFocusCredit(id: String, enabled: Bool) async throws -> HabitItem {
+        let sid = try await resolveHabitSid(id)
+        return try await workspace.setHabitFocusCredit(sid: sid, enabled: enabled).asModel
+    }
+
     // MARK: - Vault
 
     nonisolated func vaultPath() -> String { pathValue }
@@ -328,12 +332,5 @@ actor BregaCoreClient: CoreClient {
         cache(habits: try await workspace.listHabits().map(\.asModel))
         guard let sid = habitSidById[id] else { throw ClientError.habitNotFound(id) }
         return sid
-    }
-
-    private func activeFocusSid() async throws -> UInt32 {
-        guard let session = try await workspace.focusStatus() else {
-            throw ClientError.taskNotFound("no active focus session")
-        }
-        return session.sid
     }
 }

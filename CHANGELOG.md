@@ -51,6 +51,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and a task's details show all time tracked on it. Days and ISO weeks follow
   the local time zone, so timers across midnight are split between days and
   DST days count their real 23 or 25 hours.
+- **Focus in the app** (#237, R-03, R-05): start focus on a task from its
+  details (or ⌘⇧F on the Mac) or from the Timer screen; it defaults to one
+  25-minute interval. The countdown keeps going while the app is in the
+  background or closed, and a notification fires when the interval and the
+  break after it end. Focused time is logged on the task as it actually
+  happened: pauses don't count, and an interval that ran out while the app
+  was away is logged up to its end, not until you return. Pause, resume,
+  finish early, and stop. Starting focus stops a running timer and vice
+  versa, so no minute counts twice, and completing a task stops its timer and
+  focus. A habit to build can opt in to "Focus sessions count toward this
+  habit": any focus time then logs it for the day, at most once a day.
 
 ### Changed
 
@@ -70,6 +81,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Focus logs actual time** (#237): a focus interval no longer logs its full
+  planned length when finished early (it logs the time actually focused), and
+  pausing a break resumes the break instead of starting a new interval.
 - **Sync across app versions** (#227, R-13): a device on an older schema now
   applies the columns it knows from a newer device's changes instead of
   dropping the whole update as a conflict, and keeps the columns it doesn't

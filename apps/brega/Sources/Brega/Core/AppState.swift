@@ -48,8 +48,103 @@ final class AppState {
     /// Bumped after any data change so open lists reload.
     private(set) var dataVersion = 0
 
-    /// Record that tasks or areas changed.
-    func dataDidChange() { dataVersion &+= 1 }
+    /// Record that data changed: open lists reload, and focus alerts follow
+    /// the session (e.g. completing a task that stopped its focus).
+    func dataDidChange() {
+        dataVersion &+= 1
+        Task { await refreshFocus() }
+    }
+
+    // MARK: - Focus
+
+    /// The active focus session as last read (reconciled by the core).
+    private(set) var activeFocus: FocusSessionItem?
+    /// Notifications are off, so focus can't alert when a phase ends.
+    private(set) var focusAlertsDenied = false
+    /// Scheduling the end-of-phase alert failed.
+    private(set) var focusAlertsFailed = false
+    private let alertCenter: any FocusAlertCenter
+    /// The latest focus refresh; each waits for the one before it, so
+    /// alerts are replaced in order and the last read wins.
+    private var focusRefresh: Task<Void, Never>?
+    /// Wakes at the end of the running work interval, wherever the user is.
+    private var focusDeadline: Task<Void, Never>?
+
+    /// New focus sessions plan this many work intervals.
+    static let defaultFocusCycles: UInt32 = 1
+
+    /// Start focus (optionally on a task). Asks for notification permission
+    /// first; focus starts either way.
+    @discardableResult
+    func startFocus(taskId: String?, cycles: UInt32 = AppState.defaultFocusCycles) async throws -> FocusSessionItem {
+        focusAlertsDenied = await !alertCenter.authorize()
+        let session = try await client.startFocus(taskId: taskId, cycles: cycles)
+        dataVersion &+= 1
+        // Arm the end alert before reporting the session started.
+        await refreshFocus()
+        return session
+    }
+
+    /// Read the active session (the core credits work that ran out
+    /// meanwhile), schedule or cancel its alerts to match, and wake at the
+    /// end of a running work interval.
+    func refreshFocus() async {
+        let previous = focusRefresh
+        let refresh = Task { @MainActor in
+            await previous?.value
+            await self.performFocusRefresh()
+        }
+        focusRefresh = refresh
+        await refresh.value
+    }
+
+    private func performFocusRefresh() async {
+        guard phase == .unlocked else { return }
+        let session: FocusSessionItem?
+        do {
+            session = try await client.focusStatus()
+        } catch {
+            // Unknown state: leave the scheduled alerts as they are and try
+            // again shortly, so a missed read doesn't skip the deadline.
+            focusDeadline?.cancel()
+            focusDeadline = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(5))
+                guard !Task.isCancelled, let self else { return }
+                await self.refreshFocus()
+            }
+            return
+        }
+        activeFocus = session
+        do {
+            try await alertCenter.replace(ids: FocusAlerts.all, with: FocusAlerts.plan(for: session, now: Date()))
+            focusAlertsFailed = false
+        } catch {
+            focusAlertsFailed = true
+        }
+        wakeAtDeadline(of: session)
+    }
+
+    /// At the end of a running work interval, read the session again (the
+    /// core logs the interval at its deadline) and reload what's on screen.
+    private func wakeAtDeadline(of session: FocusSessionItem?) {
+        focusDeadline?.cancel()
+        guard let session, session.state == .working, let end = session.phaseEndsAt else { return }
+        focusDeadline = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(max(0, end.timeIntervalSinceNow)))
+            guard !Task.isCancelled, let self else { return }
+            await self.refreshFocus()
+            self.dataVersion &+= 1
+        }
+    }
+
+    /// The app came to the front (or was unlocked): pick up the time zone,
+    /// reconcile focus, and reload what's on screen.
+    func becameActive() async {
+        guard phase == .unlocked else { return }
+        try? await client.updateTimeZone()
+        await refreshFocus()
+        dataVersion &+= 1
+    }
 
     /// Open the editor for a new task, prefilled for the list being viewed.
     func newTask(in filter: TaskFilter?) {
@@ -113,12 +208,14 @@ final class AppState {
         vaultPath: String = VaultLocation.vaultPath(),
         keyStore: any VaultKeyStore = KeychainVaultKeyStore(),
         presence: any UserPresenceCheck = SystemUserPresenceCheck(),
-        defaults: UserDefaults = .standard
+        defaults: UserDefaults = .standard,
+        alertCenter: any FocusAlertCenter = SystemFocusAlertCenter()
     ) {
         self.vaultPath = vaultPath
         self.keyStore = keyStore
         self.presence = presence
         self.defaults = defaults
+        self.alertCenter = alertCenter
         refreshPhase()
     }
 
@@ -135,7 +232,8 @@ final class AppState {
             vaultPath: dir.appendingPathComponent("ui.bregavault").path,
             keyStore: InMemoryVaultKeyStore(),
             presence: FixedUserPresenceCheck(),
-            defaults: UserDefaults(suiteName: "brega-ui-\(UUID().uuidString)") ?? .standard
+            defaults: UserDefaults(suiteName: "brega-ui-\(UUID().uuidString)") ?? .standard,
+            alertCenter: SilentFocusAlertCenter()
         )
     }
 
@@ -289,6 +387,9 @@ final class AppState {
         selectedSidebarItem = .today
         selectedTaskId = nil
         selectedTaskIds = []
+        // Scheduled alerts stay: a phase still ends while locked.
+        activeFocus = nil
+        focusDeadline?.cancel()
         didExplicitlyLock = true
         didAttemptAutoUnlock = false
     }
@@ -354,6 +455,7 @@ final class AppState {
         errorMessage = nil
         didExplicitlyLock = false
         didAttemptAutoUnlock = false
+        await becameActive()
     }
 
     private func run(_ body: () async throws -> Void) async {

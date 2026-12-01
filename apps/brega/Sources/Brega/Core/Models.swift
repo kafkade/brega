@@ -20,6 +20,8 @@ enum Priority: String, Codable, Sendable, CaseIterable, Comparable {
 
 enum FocusState: String, Codable, Sendable {
     case working, shortBreak, longBreak, paused, aborted, completed
+
+    var isFinished: Bool { self == .aborted || self == .completed }
 }
 
 enum HabitDirection: String, Codable, Sendable {
@@ -171,6 +173,29 @@ struct FocusSessionItem: Identifiable, Hashable, Sendable {
     var workMinutes: UInt32
     var shortBreakMinutes: UInt32
     var longBreakMinutes: UInt32
+    var cyclesBeforeLongBreak: UInt32 = 4
+    /// When the running phase ends; `nil` while paused or finished.
+    var phaseEndsAt: Date?
+    /// Time left in the phase when read (frozen while paused).
+    var remainingWhenRead: TimeInterval = 0
+    /// Full length of the phase.
+    var phaseLength: TimeInterval = 0
+    /// The phase a paused session resumes into.
+    var pausedPhase: FocusState?
+
+    /// The phase the session is in, or returns to when paused.
+    var phase: FocusState { state == .paused ? (pausedPhase ?? .working) : state }
+
+    var isOnBreak: Bool { phase == .shortBreak || phase == .longBreak }
+
+    /// Whether the current work interval is the last one planned.
+    var isLastInterval: Bool { completedCycles + 1 >= plannedCycles }
+
+    /// Time left in the phase at `date`, never negative.
+    func remaining(at date: Date) -> TimeInterval {
+        guard let end = phaseEndsAt else { return remainingWhenRead }
+        return max(0, end.timeIntervalSince(date))
+    }
 }
 
 // MARK: - Habit
@@ -189,6 +214,8 @@ struct HabitItem: Identifiable, Hashable, Sendable {
     var areaId: String?
     let createdAt: Date
     var archivedAt: Date?
+    /// Whether focus time logs this habit (at most once a day).
+    var focusCredit = false
 }
 
 struct HabitEntryItem: Identifiable, Sendable {

@@ -1,4 +1,5 @@
 import SwiftUI
+import UserNotifications
 
 /// brega — tasks, focus, time, and habits on iPhone and Mac.
 ///
@@ -7,6 +8,10 @@ import SwiftUI
 /// `VaultSetupView`.
 @main
 struct BregaApp: App {
+    init() {
+        // Focus alerts show as banners while the app is in front too.
+        UNUserNotificationCenter.current().delegate = FocusAlertPresenter.shared
+    }
 
     var body: some Scene {
         // One window on the Mac: the vault lifecycle (unlock, recovery-code
@@ -51,7 +56,9 @@ private struct RootSceneView: View {
         }
         .onChange(of: scenePhase) { _, phase in
             // Pick up keys or vaults that changed while in the background.
-            if phase == .active { appState.refreshPhase() }
+            guard phase == .active else { return }
+            appState.refreshPhase()
+            Task { await appState.becameActive() }
         }
     }
 

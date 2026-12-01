@@ -530,6 +530,117 @@ mod tests {
         ));
     }
 
+    fn task_input(title: &str) -> BregaNewTask {
+        BregaNewTask {
+            title: title.into(),
+            notes: None,
+            status: None,
+            project_id: None,
+            area_id: None,
+            heading_id: None,
+            start_date: None,
+            deadline: None,
+            scheduled_for: None,
+            recurrence: None,
+            priority: None,
+            evening: false,
+            udas: "{}".into(),
+            tags: vec![],
+            estimate_minutes: None,
+        }
+    }
+
+    #[test]
+    fn focus_credits_time_logs_habits_and_stops_with_its_task() {
+        let (_dir, ws) = temp_workspace();
+        ws.set_utc_offset(9 * 3600).expect("offset");
+        assert!(matches!(
+            ws.set_utc_offset(30 * 3600),
+            Err(BregaError::InvalidInput { .. })
+        ));
+        let habit = ws
+            .add_habit(BregaNewHabit {
+                title: "deep work".into(),
+                identity: None,
+                cue: None,
+                craving: None,
+                response: None,
+                reward: None,
+                direction: BregaHabitDirection::Build,
+                cadence: r#""daily""#.into(),
+                minimum: r#""boolean""#.into(),
+                stack_after: None,
+                stack_delay_s: 0,
+                area_id: None,
+                project_id: None,
+            })
+            .expect("habit");
+        assert!(!habit.focus_credit);
+        assert!(
+            ws.set_habit_focus_credit(habit.sid, true)
+                .expect("opt in")
+                .focus_credit
+        );
+
+        let task = ws.add_task(task_input("write")).expect("task");
+        ws.start_timer(BregaNewTimeBlock {
+            title: "email".into(),
+            task_sid: None,
+            project_id: None,
+            notes: None,
+        })
+        .expect("timer");
+        let config = BregaFocusConfig {
+            work_minutes: 25,
+            short_break_minutes: 5,
+            long_break_minutes: 15,
+            cycles_before_long_break: 4,
+        };
+        let focus = ws
+            .start_focus(BregaNewFocusSession {
+                task_sid: Some(task.sid),
+                project_id: None,
+                planned_cycles: 1,
+                config,
+            })
+            .expect("focus");
+        assert!(
+            ws.current_timer().expect("current").is_none(),
+            "focus stopped the timer"
+        );
+        assert!(focus.phase_ends_at.is_some());
+        assert_eq!(focus.phase_length_ms, 25 * 60_000);
+        assert!(focus.phase_remaining_ms <= 25 * 60_000);
+
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let paused = ws.pause_focus(focus.sid).expect("pause");
+        assert_eq!(paused.state, BregaFocusState::Paused);
+        assert_eq!(paused.paused_phase, Some(BregaFocusState::Working));
+        assert!(paused.phase_ends_at.is_none());
+        ws.resume_focus(focus.sid).expect("resume");
+        assert!(ws.focus_status().expect("status").is_some());
+
+        ws.complete_task(task.sid).expect("complete");
+        assert!(
+            ws.focus_status().expect("status").is_none(),
+            "completing the task stopped focus"
+        );
+        let focus_blocks: Vec<_> = ws
+            .list_time_blocks()
+            .expect("blocks")
+            .into_iter()
+            .filter(|b| b.source == BregaBlockSource::Pomodoro)
+            .collect();
+        assert!(!focus_blocks.is_empty());
+        assert!(
+            focus_blocks
+                .iter()
+                .all(|b| b.task_id.as_deref() == Some(task.id.as_str()))
+        );
+        let entries = ws.list_habits().expect("habits");
+        assert_eq!(entries[0].xp, 1, "the opted-in habit was logged");
+    }
+
     #[test]
     fn starting_a_timer_stops_the_running_one_and_totals_follow() {
         use time::format_description::well_known::Rfc3339;

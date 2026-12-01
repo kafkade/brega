@@ -65,6 +65,14 @@ struct TaskDetailView: View {
                           systemImage: timerRunningHere ? "stop.circle" : "play.circle")
                 }
                 .accessibilityIdentifier("detailTimer")
+                Button {
+                    toggleFocus(task)
+                } label: {
+                    Label(focusingHere ? "Stop Focus" : "Start Focus",
+                          systemImage: focusingHere ? "stop.circle" : "brain.head.profile")
+                }
+                .disabled(task.status.isClosed && !focusingHere)
+                .accessibilityIdentifier("detailFocus")
             }
 
             Section {
@@ -141,6 +149,29 @@ struct TaskDetailView: View {
                 appState.dataDidChange()
             } catch {
                 self.error = error.localizedDescription
+            }
+        }
+    }
+
+    /// Whether the active focus session is on this task.
+    private var focusingHere: Bool { appState.activeFocus?.taskId == taskId }
+
+    /// Start focus on this task (stopping any timer or other focus), or stop
+    /// its focus session; the time so far is logged.
+    private func toggleFocus(_ task: TaskItem) {
+        Task {
+            do {
+                if let focus = appState.activeFocus, focus.taskId == task.id {
+                    _ = try await appState.client.abortFocus(sid: focus.sid)
+                    appState.dataDidChange()
+                } else {
+                    try await appState.startFocus(taskId: task.id)
+                    appState.selectedSidebarItem = .timer
+                }
+            } catch {
+                self.error = error.localizedDescription
+                // e.g. the session ended meanwhile: show where it is now.
+                appState.dataDidChange()
             }
         }
     }

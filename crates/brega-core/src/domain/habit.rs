@@ -113,9 +113,29 @@ pub struct Habit {
     pub modified_at: OffsetDateTime,
     /// When the habit was archived, if archived.
     pub archived_at: Option<OffsetDateTime>,
+    /// Whether focus time counts toward this habit (R-05).
+    pub focus_credit: bool,
 }
 
 impl Habit {
+    /// Whether focus time logs this habit: opted in, active, and a habit to
+    /// build (focusing can't count toward breaking one).
+    #[must_use]
+    pub const fn earns_focus_credit(&self) -> bool {
+        self.focus_credit && self.archived_at.is_none() && !self.is_break()
+    }
+
+    /// Id of the focus-credit entry for `day` (the local calendar day), so
+    /// focus logs a habit at most once a day, the same on every device.
+    #[must_use]
+    pub fn focus_credit_entry_id(&self, day: time::Date) -> Uuid {
+        let mut name = Vec::with_capacity(26);
+        name.extend_from_slice(self.id.as_bytes());
+        name.extend_from_slice(b"focus");
+        name.extend_from_slice(&day.to_julian_day().to_be_bytes());
+        Uuid::new_v5(&crate::domain::focus::FOCUS_NAMESPACE, &name)
+    }
+
     /// Return the display name of the habit's current level.
     #[must_use]
     pub const fn level_name(&self) -> &'static str {
@@ -341,6 +361,7 @@ mod tests {
             created_at: OffsetDateTime::UNIX_EPOCH,
             modified_at: OffsetDateTime::UNIX_EPOCH,
             archived_at: None,
+            focus_credit: false,
         };
 
         let expected = [

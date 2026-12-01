@@ -858,3 +858,52 @@ fn a_retained_event_that_cannot_apply_is_dropped_without_blocking_sync() {
         .unwrap();
     assert_eq!(left, 0, "the unusable event is dropped");
 }
+
+#[test]
+fn two_devices_reconciling_one_focus_session_log_its_time_once() {
+    use brega_core::domain::focus::{FocusConfig, FocusState, NewFocusSession};
+    use brega_core::domain::time_block::BlockSource;
+    use brega_storage::repo::{focus_repo, time_block_repo};
+    use time::{Duration, OffsetDateTime, UtcOffset};
+
+    let dir = tempfile::tempdir().expect("tmp");
+    let (a, b) = two_devices(dir.path());
+    let start = OffsetDateTime::from_unix_timestamp(1_780_000_000).unwrap();
+    let new = NewFocusSession {
+        task_id: None,
+        project_id: None,
+        planned_cycles: 1,
+        config: FocusConfig::default(),
+    };
+    focus_repo::start(a.connection(), &new, start, UtcOffset::UTC).expect("start");
+    ship(&a, &b);
+
+    // Both devices come back after the interval ran out, before syncing.
+    let later = start + Duration::hours(2);
+    for v in [&a, &b] {
+        assert!(
+            focus_repo::reconcile_active(v.connection(), later, UtcOffset::UTC)
+                .expect("reconcile")
+                .is_none()
+        );
+    }
+    sync_round(&a, &b);
+    sync_round(&a, &b);
+
+    for v in [&a, &b] {
+        let focus: Vec<_> = time_block_repo::list(v.connection(), true)
+            .unwrap()
+            .into_iter()
+            .filter(|t| t.source == BlockSource::Pomodoro)
+            .collect();
+        assert_eq!(focus.len(), 1, "one block on each device");
+        assert_eq!(focus[0].duration(), Some(Duration::minutes(25)));
+        let session = focus_repo::list_range(
+            v.connection(),
+            "2000-01-01T00:00:00Z",
+            "2100-01-01T00:00:00Z",
+        )
+        .unwrap();
+        assert_eq!(session[0].state, FocusState::Completed);
+    }
+}

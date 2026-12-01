@@ -380,6 +380,29 @@ fn apply_links_and_urgency(
     Ok(())
 }
 
+/// Mark a task done and stop what tracks it (R-05).
+///
+/// Every running timer and active focus session linked to it stops at one instant, crediting the
+/// time so far. All or nothing. `offset` is the device's UTC offset, for
+/// focus habit credit.
+///
+/// # Errors
+/// As [`set_status`], plus write failures while stopping.
+pub fn complete(
+    conn: &Connection,
+    sid: u32,
+    urgency: &UrgencyConfig,
+    offset: time::UtcOffset,
+) -> Result<Task, Error> {
+    super::in_savepoint(conn, || {
+        let task = set_status(conn, sid, TaskStatus::Done, urgency)?;
+        let now = OffsetDateTime::now_utc();
+        super::time_block_repo::stop_running(conn, Some(task.id), now)?;
+        super::focus_repo::stop_active(conn, Some(task.id), now, offset)?;
+        Ok(task)
+    })
+}
+
 /// Change a task's status and return the updated row.
 ///
 /// # Errors

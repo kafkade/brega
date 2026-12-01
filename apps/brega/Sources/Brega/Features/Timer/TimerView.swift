@@ -17,9 +17,13 @@ struct TimerView: View {
         }
         .navigationTitle("Timer")
         .task(id: appState.dataVersion) {
-            let vm = viewModel ?? TimerViewModel(client: appState.client) { [appState] in
-                appState.dataDidChange()
-            }
+            let vm = viewModel ?? TimerViewModel(
+                client: appState.client,
+                onChange: { [appState] in appState.dataDidChange() },
+                beginFocus: { [appState] taskId, cycles in
+                    try await appState.startFocus(taskId: taskId, cycles: cycles)
+                }
+            )
             viewModel = vm
             await vm.load()
         }
@@ -196,7 +200,7 @@ struct TimerView: View {
                 .bold()
 
             Stepper(
-                "Cycles: \(vm.focusCycles)",
+                vm.focusCycles == 1 ? "1 interval" : "\(vm.focusCycles) intervals",
                 value: Binding(
                     get: { Int(vm.focusCycles) },
                     set: { vm.focusCycles = UInt32($0) }
@@ -204,8 +208,9 @@ struct TimerView: View {
                 in: 1...8
             )
             .padding(.horizontal, BregaTheme.Spacing.xxl)
+            .accessibilityIdentifier("focusIntervals")
 
-            Text("25 min work · 5 min break · 15 min long break")
+            Text("25 min focus · 5 min break · 15 min after every 4th")
                 .font(.caption)
                 .foregroundStyle(.secondary)
 
@@ -218,6 +223,16 @@ struct TimerView: View {
             .buttonStyle(.borderedProminent)
             .controlSize(.large)
             .padding(.horizontal, BregaTheme.Spacing.xxl)
+            .accessibilityIdentifier("startFocus")
+
+            Text("To focus on a task, start it from the task's details.")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+
+            if let error = vm.error {
+                Label(error, systemImage: "exclamationmark.triangle.fill")
+                    .foregroundStyle(BregaTheme.Colors.destructive)
+            }
 
             Spacer()
         }
@@ -228,78 +243,97 @@ struct TimerView: View {
         VStack(spacing: BregaTheme.Spacing.xl) {
             Spacer()
 
-            // State indicator
-            ZStack {
-                Circle()
-                    .stroke(Color.secondary.opacity(0.2), lineWidth: 12)
-                    .frame(width: 200, height: 200)
-
-                Circle()
-                    .trim(
-                        from: 0,
-                        to: Double(session.completedCycles) / max(Double(session.plannedCycles), 1)
-                    )
-                    .stroke(
-                        focusColor(for: session.state),
-                        style: StrokeStyle(lineWidth: 12, lineCap: .round)
-                    )
-                    .frame(width: 200, height: 200)
-                    .rotationEffect(.degrees(-90))
-
-                VStack(spacing: BregaTheme.Spacing.xs) {
-                    Text(focusLabel(for: session.state))
-                        .font(.headline)
-                        .foregroundStyle(focusColor(for: session.state))
-
-                    Text("\(session.completedCycles)/\(session.plannedCycles)")
-                        .font(.title)
-                        .bold()
-                        .monospacedDigit()
-
-                    Text("cycles")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
+            if let title = vm.focusTaskTitle {
+                Text(title)
+                    .font(.headline)
+                    .multilineTextAlignment(.center)
+                    .accessibilityIdentifier("focusTask")
             }
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel("Focus progress")
-            .accessibilityValue("\(session.completedCycles) of \(session.plannedCycles) cycles completed while \(focusLabel(for: session.state)).")
 
-            // Action buttons
+            // AppState reloads when the work interval ends (the core logs it
+            // at its deadline and starts the break).
+            TimelineView(.periodic(from: .now, by: 1)) { context in
+                countdown(session: session, now: context.date)
+            }
+
+            Text("Interval \(min(session.completedCycles + 1, session.plannedCycles)) of \(session.plannedCycles)")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+
             HStack(spacing: BregaTheme.Spacing.lg) {
                 switch session.state {
                 case .working:
                     Button("Pause") { Task { await vm.pauseFocus() } }
                         .buttonStyle(.bordered)
-                        .accessibilityLabel("Pause focus")
-                        .accessibilityHint("Pauses the current focus session.")
-                    Button("Complete Cycle") { Task { await vm.completeCycle() } }
+                        .accessibilityIdentifier("pauseFocus")
+                    Button("Done Early") { Task { await vm.completeCycle() } }
                         .buttonStyle(.borderedProminent)
-                        .accessibilityLabel("Complete cycle")
-                        .accessibilityHint("Completes the current work cycle and advances the focus session.")
+                        .accessibilityHint("Ends this focus interval now and logs the time so far.")
                 case .shortBreak, .longBreak:
-                    Button("Skip Break") { Task { await vm.skipBreak() } }
+                    Button("Start Next Focus") { Task { await vm.skipBreak() } }
                         .buttonStyle(.borderedProminent)
-                        .accessibilityLabel("Skip break")
-                        .accessibilityHint("Ends the current break and moves to the next focus cycle.")
+                        .accessibilityIdentifier("startNextFocus")
                 case .paused:
                     Button("Resume") { Task { await vm.resumeFocus() } }
                         .buttonStyle(.borderedProminent)
-                        .accessibilityLabel("Resume focus")
-                        .accessibilityHint("Resumes the paused focus session.")
+                        .accessibilityIdentifier("resumeFocus")
                 case .completed, .aborted:
                     EmptyView()
                 }
 
-                Button("Abort", role: .destructive) { Task { await vm.abortFocus() } }
+                Button("Stop", role: .destructive) { Task { await vm.abortFocus() } }
                     .buttonStyle(.bordered)
-                    .accessibilityLabel("Abort focus session")
-                    .accessibilityHint("Ends the focus session without completing the remaining cycles.")
+                    .accessibilityHint("Ends the focus session and logs the time so far.")
+                    .accessibilityIdentifier("stopFocus")
+            }
+
+            if appState.focusAlertsFailed {
+                Label("Couldn't schedule the end-of-focus alert.", systemImage: "exclamationmark.triangle")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            } else if appState.focusAlertsDenied {
+                Label("Notifications are off, so brega can't alert you when a phase ends.", systemImage: "bell.slash")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
             }
 
             Spacer()
         }
         .padding()
+    }
+
+    private func countdown(session: FocusSessionItem, now: Date) -> some View {
+        let remaining = session.remaining(at: now)
+        let progress = session.phaseLength > 0 ? 1 - remaining / session.phaseLength : 0
+        let breakOver = session.isOnBreak && session.state != .paused && remaining == 0
+        return ZStack {
+            Circle()
+                .stroke(Color.secondary.opacity(0.2), lineWidth: 12)
+            Circle()
+                .trim(from: 0, to: progress)
+                .stroke(focusColor(for: session.state), style: StrokeStyle(lineWidth: 12, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+            VStack(spacing: BregaTheme.Spacing.xs) {
+                Text(breakOver ? "Break's over" : focusLabel(for: session.state))
+                    .font(.headline)
+                    .foregroundStyle(focusColor(for: session.state))
+                Text(Self.clock(remaining))
+                    .font(.system(size: 44, weight: .semibold, design: .rounded))
+                    .monospacedDigit()
+            }
+        }
+        .frame(width: 220, height: 220)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(focusLabel(for: session.state))
+        .accessibilityValue("\(Self.clock(remaining)) left")
+        .accessibilityIdentifier("focusCountdown")
+    }
+
+    /// `m:ss`, rounding up so the display reaches 0:00 exactly at the end.
+    static func clock(_ remaining: TimeInterval) -> String {
+        let seconds = Int(remaining.rounded(.up))
+        return String(format: "%d:%02d", seconds / 60, seconds % 60)
     }
 
     private func focusColor(for state: FocusState) -> Color {
@@ -318,7 +352,7 @@ struct TimerView: View {
         case .shortBreak: "Short Break"
         case .longBreak: "Long Break"
         case .paused: "Paused"
-        case .aborted: "Aborted"
+        case .aborted: "Stopped"
         case .completed: "Done!"
         }
     }
