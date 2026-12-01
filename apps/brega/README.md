@@ -57,8 +57,8 @@ Simulator builds don't need a team.
 | `Sources/Brega/App` | App entry point |
 | `Sources/Brega/Core` | App state and unlock flow, `CoreClient` over `BregaSwift`, `VaultKeyStore` (Keychain), biometrics |
 | `Sources/Brega/Features`, `Navigation`, `Components`, `Theme` | Screens and shared views |
-| `Tests/BregaTests` | Unit tests: unlock flow and smoke tests through the Rust core, Keychain store |
-| `Tests/BregaUITests` | UI tests (iOS Simulator): onboarding and recovery-code confirmation |
+| `Tests/BregaTests` | Unit tests: unlock flow, tasks and areas through the Rust core, list rules, Keychain store |
+| `Tests/BregaUITests` | UI tests (iOS Simulator): onboarding and recovery-code confirmation, adding and completing a task |
 
 The simulator slice of the Rust core is arm64 only, so simulator builds
 exclude x86_64.

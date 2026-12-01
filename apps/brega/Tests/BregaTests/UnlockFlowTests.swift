@@ -65,13 +65,13 @@ final class UnlockFlowTests: XCTestCase {
         XCTAssertTrue(ok)
         XCTAssertNil(state.pendingRecoveryCode)
         XCTAssertEqual(state.phase, .unlocked)
-        _ = try await state.client.addTask(NewTaskInput(title: "first"))
+        _ = try await state.client.addTask(TaskDraft(title: "first"))
     }
 
     func testRelaunchUnlocksWithTheStoredKey() async throws {
         let first = makeState()
         _ = try await createAndConfirm(first)
-        _ = try await first.client.addTask(NewTaskInput(title: "kept"))
+        _ = try await first.client.addTask(TaskDraft(title: "kept"))
         first.lock()
 
         let relaunch = makeState()
@@ -79,7 +79,7 @@ final class UnlockFlowTests: XCTestCase {
         await relaunch.unlock()
         XCTAssertEqual(relaunch.phase, .unlocked)
         XCTAssertNil(relaunch.pendingRecoveryCode)
-        let tasks = try await relaunch.client.listTasks(filter: .all)
+        let tasks = try await relaunch.client.listTasks(filter: .inbox)
         XCTAssertTrue(tasks.contains { $0.title == "kept" })
     }
 

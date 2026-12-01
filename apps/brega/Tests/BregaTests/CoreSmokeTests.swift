@@ -15,7 +15,7 @@ final class CoreSmokeTests: XCTestCase {
 
         let created = try await BregaWorkspace.createVault(path: path, deviceLabel: "test")
         let client = BregaCoreClient(workspace: created.workspace)
-        let task = try await client.addTask(NewTaskInput(title: "smoke"))
+        let task = try await client.addTask(TaskDraft(title: "smoke"))
         let all = try await client.listTasks(filter: .inbox)
         XCTAssertTrue(all.contains { $0.id == task.id })
         XCTAssertFalse(created.recoveryCode.isEmpty)

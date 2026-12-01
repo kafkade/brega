@@ -66,10 +66,6 @@ private struct RootSceneView: View {
             appState.selectedSidebarItem = .inbox
         case "upcoming":
             appState.selectedSidebarItem = .upcoming
-        case "anytime":
-            appState.selectedSidebarItem = .anytime
-        case "someday":
-            appState.selectedSidebarItem = .someday
         case "logbook":
             appState.selectedSidebarItem = .logbook
         case "habits":

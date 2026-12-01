@@ -35,7 +35,8 @@ actor BregaCoreClient: CoreClient {
     func listTasks(filter: TaskFilter) async throws -> [TaskItem] {
         let items = try await workspace.listTasks().map(\.asModel)
         cache(tasks: items)
-        return items.applying(filter)
+        let activeAreas = Set(try await workspace.listAreas().map(\.id))
+        return items.applying(filter, activeAreaIds: activeAreas)
     }
 
     func getTask(id: String) async throws -> TaskItem? {
@@ -46,26 +47,72 @@ actor BregaCoreClient: CoreClient {
         return item
     }
 
-    func addTask(_ input: NewTaskInput) async throws -> TaskItem {
+    func addTask(_ draft: TaskDraft) async throws -> TaskItem {
         let new = BregaNewTask(
-            title: input.title,
-            notes: input.notes,
+            title: draft.title,
+            notes: draft.notes,
             status: nil,
-            projectId: input.projectId,
-            areaId: nil,
+            projectId: nil,
+            areaId: draft.areaId,
             headingId: nil,
             startDate: nil,
-            deadline: BregaDate.format(input.deadline),
-            scheduledFor: nil,
+            deadline: draft.deadline?.description,
+            scheduledFor: draft.plannedDay?.description,
             recurrence: nil,
-            priority: input.priority?.asBrega,
-            evening: input.evening,
+            priority: draft.priority?.asBrega,
+            evening: false,
             udas: "{}",
-            tags: input.tags
+            tags: [],
+            estimateMinutes: draft.estimateMinutes
         )
         let item = try await workspace.addTask(new).asModel
         taskSidById[item.id] = item.sid
         return item
+    }
+
+    func updateTask(_ task: TaskItem, to draft: TaskDraft) async throws -> TaskItem {
+        let old = TaskDraft(task)
+        var patch = BregaTaskPatch.empty
+        if draft.title != old.title { patch.title = draft.title }
+        if draft.notes != old.notes {
+            patch.notes = draft.notes
+            patch.clearNotes = draft.notes == nil
+        }
+        if draft.areaId != old.areaId {
+            patch.areaId = draft.areaId
+            patch.clearArea = draft.areaId == nil
+        }
+        if draft.plannedDay != old.plannedDay {
+            patch.scheduledFor = draft.plannedDay?.description
+            patch.clearScheduled = draft.plannedDay == nil
+        }
+        if draft.deadline != old.deadline {
+            patch.deadline = draft.deadline?.description
+            patch.clearDeadline = draft.deadline == nil
+        }
+        if draft.estimateMinutes != old.estimateMinutes {
+            patch.estimateMinutes = draft.estimateMinutes
+            patch.clearEstimate = draft.estimateMinutes == nil
+        }
+        if draft.priority != old.priority {
+            patch.priority = draft.priority?.asBrega
+            patch.clearPriority = draft.priority == nil
+        }
+        return try await modify(task.id, patch)
+    }
+
+    func planTask(id: String, day: Day?) async throws -> TaskItem {
+        var patch = BregaTaskPatch.empty
+        patch.scheduledFor = day?.description
+        patch.clearScheduled = day == nil
+        return try await modify(id, patch)
+    }
+
+    func assignTask(id: String, areaId: String?) async throws -> TaskItem {
+        var patch = BregaTaskPatch.empty
+        patch.areaId = areaId
+        patch.clearArea = areaId == nil
+        return try await modify(id, patch)
     }
 
     func completeTask(id: String) async throws {
@@ -73,57 +120,22 @@ actor BregaCoreClient: CoreClient {
         _ = try await workspace.completeTask(sid: sid)
     }
 
+    func reopenTask(id: String) async throws {
+        var patch = BregaTaskPatch.empty
+        patch.status = .pending
+        _ = try await modify(id, patch)
+    }
+
     func deleteTask(id: String) async throws {
         let sid = try await resolveTaskSid(id)
         try await workspace.deleteTask(sid: sid)
     }
 
-    func modifyTask(id: String, projectId: String?) async throws {
+    private func modify(_ id: String, _ patch: BregaTaskPatch) async throws -> TaskItem {
         let sid = try await resolveTaskSid(id)
-        let patch = BregaTaskPatch(
-            title: nil,
-            notes: nil,
-            clearNotes: false,
-            status: nil,
-            projectId: projectId,
-            clearProject: projectId == nil,
-            areaId: nil,
-            clearArea: false,
-            headingId: nil,
-            clearHeading: false,
-            startDate: nil,
-            clearStartDate: false,
-            deadline: nil,
-            clearDeadline: false,
-            scheduledFor: nil,
-            clearScheduled: false,
-            priority: nil,
-            clearPriority: false,
-            evening: nil,
-            setUdas: "{}",
-            removeUdaKeys: [],
-            addTags: [],
-            removeTags: [],
-            addDeps: [],
-            removeDeps: []
-        )
-        _ = try await workspace.modifyTask(sid: sid, patch: patch)
-    }
-
-    // MARK: - Projects
-
-    func listProjects() async throws -> [ProjectItem] {
-        try await workspace.listProjects().map(\.asModel)
-    }
-
-    func addProject(_ input: NewProjectInput) async throws -> ProjectItem {
-        let new = BregaNewProject(
-            name: input.name,
-            notes: input.notes,
-            areaId: input.areaId,
-            deadline: nil
-        )
-        return try await workspace.addProject(new).asModel
+        let item = try await workspace.modifyTask(sid: sid, patch: patch).asModel
+        taskSidById[item.id] = item.sid
+        return item
     }
 
     // MARK: - Areas
@@ -132,10 +144,29 @@ actor BregaCoreClient: CoreClient {
         try await workspace.listAreas().map(\.asModel)
     }
 
-    // MARK: - Tags
+    func addArea(name: String, weeklyBudgetMinutes: UInt32?) async throws -> AreaItem {
+        try await workspace.addArea(
+            BregaNewArea(name: name, color: nil, weeklyBudgetMinutes: weeklyBudgetMinutes)
+        ).asModel
+    }
 
-    func listTags() async throws -> [TagItem] {
-        try await workspace.listTags().map(\.asModel)
+    func updateArea(id: String, name: String, weeklyBudgetMinutes: UInt32?) async throws -> AreaItem {
+        try await workspace.updateArea(
+            id: id,
+            patch: BregaAreaPatch(
+                name: name,
+                weeklyBudgetMinutes: weeklyBudgetMinutes,
+                clearBudget: weeklyBudgetMinutes == nil
+            )
+        ).asModel
+    }
+
+    func getArea(id: String) async throws -> AreaItem? {
+        try await workspace.getArea(id: id)?.asModel
+    }
+
+    func archiveArea(id: String) async throws {
+        try await workspace.archiveArea(id: id)
     }
 
     // MARK: - Time tracking

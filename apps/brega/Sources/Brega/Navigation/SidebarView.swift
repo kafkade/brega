@@ -1,17 +1,17 @@
 import SwiftUI
 
-/// iPad sidebar — three-column NavigationSplitView sidebar.
+/// The Mac sidebar: task views, areas, then Habits, Timer, and Settings.
 ///
-/// Shows smart views (Today, Inbox, Upcoming, Anytime, Someday, Logbook),
-/// projects, areas, and utility sections (Habits, Timer, Settings).
+/// Drop tasks on Today to plan them for today, or on an area to move them.
 struct SidebarView: View {
     @Environment(AppState.self) private var appState
     @Binding var selection: SidebarItem
 
-    @State private var projects: [ProjectItem] = []
     @State private var areas: [AreaItem] = []
+    @State private var editor: AreaEditorRequest?
+    @State private var pendingArchive: AreaItem?
 
-    // Wrap non-optional binding for List(selection:) which expects Optional
+    // List(selection:) needs an optional binding.
     private var optionalSelection: Binding<SidebarItem?> {
         Binding<SidebarItem?>(
             get: { selection },
@@ -22,79 +22,78 @@ struct SidebarView: View {
     var body: some View {
         List(selection: optionalSelection) {
             Section("Views") {
-                ForEach(smartViews, id: \.self) { item in
-                    sidebarLabel(item)
+                ForEach(SidebarItem.views, id: \.self) { item in
+                    Label(item.title, systemImage: item.icon)
                         .tag(item)
-                }
-            }
-
-            if !projects.isEmpty {
-                Section("Projects") {
-                    ForEach(projects) { project in
-                        let item = SidebarItem.project(id: project.id)
-                        Label(project.name, systemImage: "folder.fill")
-                            .tag(item)
-                            .dropDestination(for: TaskTransferable.self) { items, _ in
-                                handleTaskDrop(items, onto: item)
-                            }
-                    }
-                }
-            }
-
-            if !areas.isEmpty {
-                Section("Areas") {
-                    ForEach(areas) { area in
-                        let item = SidebarItem.area(id: area.id)
-                        Label(area.name, systemImage: "rectangle.stack.fill")
-                            .tag(item)
-                    }
+                        .dropDestination(for: TaskTransferable.self) { items, _ in
+                            drop(items, on: item)
+                        }
                 }
             }
 
             Section {
-                sidebarLabel(.habits).tag(SidebarItem.habits)
-                sidebarLabel(.timer).tag(SidebarItem.timer)
+                ForEach(areas) { area in
+                    AreaLabel(area: area)
+                        .tag(SidebarItem.area(id: area.id))
+                        .dropDestination(for: TaskTransferable.self) { items, _ in
+                            drop(items, on: .area(id: area.id))
+                        }
+                        .contextMenu { AreaMenu(area: area, editor: $editor, pendingArchive: $pendingArchive) }
+                }
+            } header: {
+                HStack {
+                    Text("Areas")
+                    Spacer()
+                    Button { editor = .new } label: { Image(systemName: "plus") }
+                        .buttonStyle(.borderless)
+                        .help("New Area")
+                        .accessibilityLabel("New Area")
+                        .accessibilityIdentifier("newArea")
+                }
             }
 
             Section {
-                sidebarLabel(.settings).tag(SidebarItem.settings)
+                Label(SidebarItem.habits.title, systemImage: SidebarItem.habits.icon).tag(SidebarItem.habits)
+                Label(SidebarItem.timer.title, systemImage: SidebarItem.timer.icon).tag(SidebarItem.timer)
+            }
+
+            Section {
+                Label(SidebarItem.settings.title, systemImage: SidebarItem.settings.icon).tag(SidebarItem.settings)
             }
         }
         .navigationTitle("brega")
-        .task {
-            await loadSidebarData()
-        }
-    }
-
-    // MARK: - Helpers
-
-    private var smartViews: [SidebarItem] {
-        [.today, .inbox, .upcoming, .anytime, .someday, .logbook]
-    }
-
-    @ViewBuilder
-    private func sidebarLabel(_ item: SidebarItem) -> some View {
-        Label(item.title, systemImage: item.icon)
-    }
-
-    private func loadSidebarData() async {
-        projects = (try? await appState.client.listProjects()
-            .filter { $0.status == .active || $0.status == .paused }) ?? []
-        areas = (try? await appState.client.listAreas()) ?? []
-    }
-
-    private func handleTaskDrop(_ items: [TaskTransferable], onto target: SidebarItem) -> Bool {
-        guard !items.isEmpty, case .project(let projectId) = target else {
-            return false
-        }
-        for item in items {
-            Task {
-                try? await appState.client.modifyTask(
-                    id: item.taskId,
-                    projectId: projectId
-                )
+        .sheet(item: $editor) { AreaEditorView(request: $0) }
+        .archiveAreaDialog($pendingArchive)
+        .task(id: appState.dataVersion) {
+            areas = (try? await appState.client.listAreas()) ?? []
+            if case .area(let id) = selection, !areas.contains(where: { $0.id == id }) {
+                selection = .today
             }
         }
-        return true
+    }
+
+    private func drop(_ items: [TaskTransferable], on target: SidebarItem) -> Bool {
+        let ids = items.map(\.taskId)
+        let client = appState.client
+        switch target {
+        case .today:
+            run { for id in ids { _ = try await client.planTask(id: id, day: .today()) } }
+        case .area(let areaId):
+            run { for id in ids { _ = try await client.assignTask(id: id, areaId: areaId) } }
+        default:
+            return false
+        }
+        return !ids.isEmpty
+    }
+
+    private func run(_ body: @escaping @MainActor () async throws -> Void) {
+        Task {
+            do {
+                try await body()
+            } catch {
+                appState.actionError = error.localizedDescription
+            }
+            appState.dataDidChange()
+        }
     }
 }

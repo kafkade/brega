@@ -39,7 +39,29 @@ final class AppState {
     private(set) var keyNotStoredReason: String?
     var keyNotStored: Bool { keyNotStoredReason != nil }
 
-    var showQuickAdd = false
+    /// The task editor sheet to show, if any.
+    var taskEditor: TaskEditorRequest?
+
+    /// A failed task or area action to show as an alert.
+    var actionError: String?
+
+    /// Bumped after any data change so open lists reload.
+    private(set) var dataVersion = 0
+
+    /// Record that tasks or areas changed.
+    func dataDidChange() { dataVersion &+= 1 }
+
+    /// Open the editor for a new task, prefilled for the list being viewed.
+    func newTask(in filter: TaskFilter?) {
+        var draft = TaskDraft()
+        switch filter {
+        case .today?: draft.plannedDay = .today()
+        case .upcoming?: draft.plannedDay = Day.today().adding(days: 1)
+        case .area(let id)?: draft.areaId = id
+        default: break
+        }
+        taskEditor = .new(draft)
+    }
 
     /// The active core client; a locked sentinel until unlocked.
     var client: any CoreClient = LockedCoreClient()

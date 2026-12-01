@@ -12,18 +12,13 @@ struct FocusedSelectedTaskKey: FocusedValueKey {
     typealias Value = Binding<String?>
 }
 
-/// Action to show the quick-add sheet in the active window.
+/// Action to open the new-task editor in the active window.
 struct FocusedQuickAddActionKey: FocusedValueKey {
     typealias Value = () -> Void
 }
 
 /// Action to complete the currently selected task.
 struct FocusedCompleteTaskActionKey: FocusedValueKey {
-    typealias Value = () -> Void
-}
-
-/// Action to toggle evening on the currently selected task.
-struct FocusedToggleEveningActionKey: FocusedValueKey {
     typealias Value = () -> Void
 }
 
@@ -56,11 +51,6 @@ extension FocusedValues {
     var completeTaskAction: (() -> Void)? {
         get { self[FocusedCompleteTaskActionKey.self] }
         set { self[FocusedCompleteTaskActionKey.self] = newValue }
-    }
-
-    var toggleEveningAction: (() -> Void)? {
-        get { self[FocusedToggleEveningActionKey.self] }
-        set { self[FocusedToggleEveningActionKey.self] = newValue }
     }
 
     var toggleTimerAction: (() -> Void)? {

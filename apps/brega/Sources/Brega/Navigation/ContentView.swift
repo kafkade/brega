@@ -1,60 +1,68 @@
 import SwiftUI
 
-/// Root navigation view — adaptive layout.
+/// Root view once the vault is unlocked.
 ///
-/// **Compact** (iPhone / Slide Over): Tab bar with five tabs.
-/// **Regular** (iPad / Stage Manager): Three-column `NavigationSplitView`
-/// with sidebar, content list, and detail pane per architecture §8.2.
+/// **Mac:** three-column `NavigationSplitView` (sidebar, list, task detail).
+/// **iPhone:** a tab bar with Today, Inbox, Lists, Habits, and Timer.
 struct ContentView: View {
     @Environment(AppState.self) private var appState
-    @Environment(\.horizontalSizeClass) private var sizeClass
-
-    // iPhone-only tab selection (independent from iPad sidebar)
-    @State private var selectedTab: Tab = .today
 
     var body: some View {
         @Bindable var appState = appState
 
-        rootLayout
-        .accessibilityIdentifier("mainContent")
-        .sheet(isPresented: $appState.showQuickAdd) {
-            QuickAddSheet()
-        }
-        // Clear task selection when switching to non-task sidebar items
-        .onChange(of: appState.selectedSidebarItem) { _, newValue in
-            if newValue.taskFilter == nil {
-                appState.selectedTaskId = nil
+        layout
+            .accessibilityIdentifier("mainContent")
+            .sheet(item: $appState.taskEditor) { TaskEditorView(request: $0) }
+            .alert(
+                "Couldn't complete that",
+                isPresented: Binding(get: { appState.actionError != nil }, set: { if !$0 { appState.actionError = nil } })
+            ) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(appState.actionError ?? "")
             }
-        }
-        // Publish focused values for keyboard shortcut routing
-        .focusedValue(\.sidebarItem, $appState.selectedSidebarItem)
-        .focusedValue(\.selectedTask, $appState.selectedTaskId)
-        .focusedValue(\.quickAddAction) { appState.showQuickAdd = true }
-        .focusedValue(\.completeTaskAction, completeTaskAction)
-        .focusedValue(\.toggleEveningAction, toggleEveningAction)
-        .focusedValue(\.toggleTimerAction, toggleTimerAction)
-        .focusedValue(\.startFocusAction, startFocusAction)
+            .onChange(of: appState.selectedSidebarItem) { _, newValue in
+                if newValue.taskFilter == nil { appState.selectedTaskId = nil }
+            }
+            // Published for keyboard shortcut routing.
+            .focusedSceneValue(\.sidebarItem, $appState.selectedSidebarItem)
+            .focusedSceneValue(\.selectedTask, $appState.selectedTaskId)
+            .focusedSceneValue(\.quickAddAction, quickAddCommand)
+            .focusedSceneValue(\.completeTaskAction, completeTaskAction)
+            .focusedSceneValue(\.toggleTimerAction, toggleTimerAction)
+            .focusedSceneValue(\.startFocusAction, startFocusAction)
     }
 
-    private var rootLayout: AnyView {
-        if sizeClass == .regular {
-            AnyView(iPadLayout)
-        } else {
-            AnyView(iPhoneLayout)
-        }
+    @ViewBuilder
+    private var layout: some View {
+        #if os(macOS)
+        MacLayout(onNewTask: newTask)
+        #else
+        PhoneLayout(onNewTask: newTask)
+        #endif
+    }
+
+    /// ⌘N from the menu on the Mac. On iPhone the visible screen's + button
+    /// owns ⌘N, since it knows which list (or area) is showing.
+    private var quickAddCommand: (() -> Void)? {
+        #if os(macOS)
+        newTask
+        #else
+        nil
+        #endif
+    }
+
+    private var newTask: () -> Void {
+        { appState.newTask(in: appState.selectedSidebarItem.taskFilter) }
     }
 
     private var completeTaskAction: (() -> Void)? {
         guard let taskId = appState.selectedTaskId else { return nil }
         return {
-            Task { try? await appState.client.completeTask(id: taskId) }
-        }
-    }
-
-    private var toggleEveningAction: (() -> Void)? {
-        guard appState.selectedTaskId != nil else { return nil }
-        return {
-            // Evening toggle requires modifyTask extension; stubbed for now
+            Task {
+                try? await appState.client.completeTask(id: taskId)
+                appState.dataDidChange()
+            }
         }
     }
 
@@ -62,7 +70,7 @@ struct ContentView: View {
         guard let taskId = appState.selectedTaskId else { return nil }
         return {
             Task {
-                if let _ = try? await appState.client.currentTimer() {
+                if (try? await appState.client.currentTimer()) != nil {
                     _ = try? await appState.client.stopTimer()
                 } else {
                     _ = try? await appState.client.startTimer(title: "Task", taskId: taskId)
@@ -71,184 +79,185 @@ struct ContentView: View {
         }
     }
 
-    private var startFocusAction: (() -> Void) {
-        {
-            Task { _ = try? await appState.client.startFocus(taskId: appState.selectedTaskId, cycles: 4) }
-        }
+    private var startFocusAction: () -> Void {
+        { Task { _ = try? await appState.client.startFocus(taskId: appState.selectedTaskId, cycles: 4) } }
     }
+}
 
-    // MARK: - iPad three-column layout
+/// The "+" toolbar button that opens the task editor.
+private struct NewTaskButton: View {
+    let action: () -> Void
 
-    @ViewBuilder
-    private var iPadLayout: some View {
+    var body: some View {
+        Button(action: action) {
+            Label("New Task", systemImage: "plus")
+        }
+        .help("New Task (⌘N)")
+        #if !os(macOS)
+        .keyboardShortcut("n", modifiers: .command)
+        #endif
+        .accessibilityIdentifier("newTask")
+    }
+}
+
+#if os(macOS)
+// MARK: - Mac
+
+private struct MacLayout: View {
+    @Environment(AppState.self) private var appState
+    let onNewTask: () -> Void
+
+    var body: some View {
         @Bindable var appState = appState
 
         NavigationSplitView {
             SidebarView(selection: $appState.selectedSidebarItem)
+                .navigationSplitViewColumnWidth(min: 180, ideal: 220)
         } content: {
-            iPadContentColumn
+            contentColumn
+                .navigationSplitViewColumnWidth(min: 280, ideal: 360)
                 .toolbar {
-                    ToolbarItem(placement: .primaryAction) {
-                        Button {
-                            appState.showQuickAdd = true
-                        } label: {
-                            Image(systemName: "plus.circle.fill")
-                                .font(.title3)
-                        }
-                        .keyboardShortcut("n", modifiers: .command)
-                        .accessibilityLabel("Quick Add")
-                        .accessibilityHint("Opens the quick add sheet.")
+                    if appState.selectedSidebarItem.taskFilter != nil {
+                        ToolbarItem(placement: .primaryAction) { NewTaskButton(action: onNewTask) }
                     }
                 }
         } detail: {
-            iPadDetailColumn
+            detailColumn
         }
     }
 
     @ViewBuilder
-    private var iPadContentColumn: some View {
+    private var contentColumn: some View {
         @Bindable var appState = appState
 
         switch appState.selectedSidebarItem {
-        case .habits:
-            HabitsView()
-        case .timer:
-            TimerView()
-        case .settings:
-            SettingsView()
-        case .area:
-            ContentUnavailableView(
-                "Area",
-                systemImage: "rectangle.stack.fill",
-                description: Text("Select a project or view to see tasks.")
-            )
+        case .habits: HabitsView()
+        case .timer: TimerView()
+        case .settings: SettingsView()
         default:
             if let filter = appState.selectedSidebarItem.taskFilter {
                 TaskListView(filter: filter, selectedTaskId: $appState.selectedTaskId)
+                    .id(filter)
             }
         }
     }
 
     @ViewBuilder
-    private var iPadDetailColumn: some View {
+    private var detailColumn: some View {
         if let taskId = appState.selectedTaskId {
-            TaskDetailLoadingView(taskId: taskId)
+            TaskDetailView(taskId: taskId) { appState.selectedTaskId = nil }
+                .id(taskId)
         } else {
             ContentUnavailableView(
-                "No Selection",
+                "No Task Selected",
                 systemImage: "sidebar.right",
                 description: Text("Select a task to see its details.")
             )
         }
     }
+}
 
-    // MARK: - iPhone tab layout
+#else
+// MARK: - iPhone
 
-    @ViewBuilder
-    private var iPhoneLayout: some View {
-        @Bindable var appState = appState
+private struct PhoneLayout: View {
+    @Environment(AppState.self) private var appState
+    let onNewTask: () -> Void
 
-        TabView(selection: $selectedTab) {
-            ForEach(Tab.allCases, id: \.self) { tab in
+    @State private var tab: PhoneTab = .today
+
+    var body: some View {
+        TabView(selection: $tab) {
+            ForEach(PhoneTab.allCases, id: \.self) { tab in
                 NavigationStack {
-                    tabContent(for: tab)
+                    root(for: tab)
+                        .navigationDestination(for: String.self) { TaskDetailView(taskId: $0) }
+                        .navigationDestination(for: SidebarItem.self) { item in
+                            if let filter = item.taskFilter {
+                                TaskListView(filter: filter, selectedTaskId: .constant(nil))
+                                    .toolbar { newTaskToolbar(filter) }
+                            }
+                        }
                         .toolbar {
-                            ToolbarItem(placement: .primaryAction) {
-                                Button {
-                                    appState.showQuickAdd = true
-                                } label: {
-                                    Image(systemName: "plus.circle.fill")
-                                        .font(.title3)
-                                }
-                                .accessibilityLabel("Quick Add")
-                                .accessibilityHint("Opens the quick add sheet.")
-                            }
-                            #if os(macOS)
-                            ToolbarItem {
+                            ToolbarItem(placement: .topBarLeading) {
                                 NavigationLink {
                                     SettingsView()
                                 } label: {
-                                    Image(systemName: "gear")
+                                    Label("Settings", systemImage: "gear")
                                 }
-                                .accessibilityLabel("Settings")
-                                .accessibilityHint("Opens settings.")
                             }
-                            #else
-                            ToolbarItem(placement: .navigationBarLeading) {
-                                NavigationLink {
-                                    SettingsView()
-                                } label: {
-                                    Image(systemName: "gear")
-                                }
-                                .accessibilityLabel("Settings")
-                                .accessibilityHint("Opens settings.")
-                            }
-                            #endif
                         }
                 }
-                .tabItem {
-                    Label(tab.rawValue, systemImage: tab.icon)
-                }
+                .tabItem { Label(tab.title, systemImage: tab.icon) }
                 .tag(tab)
             }
+        }
+        .onChange(of: tab) { _, newValue in
+            if let item = newValue.sidebarItem { appState.selectedSidebarItem = item }
+        }
+        .onChange(of: appState.selectedSidebarItem) { _, item in
+            // Deep links and shortcuts choose a list; follow it when it has a tab.
+            if let match = PhoneTab.allCases.first(where: { $0.sidebarItem == item }) { tab = match }
         }
     }
 
     @ViewBuilder
-    private func tabContent(for tab: Tab) -> some View {
+    private func root(for tab: PhoneTab) -> some View {
         switch tab {
-        case .today: TodayView()
-        case .inbox: InboxView()
-        case .projects: ProjectsView()
-        case .habits: HabitsView()
-        case .timer: TimerView()
+        case .today:
+            TaskListView(filter: .today, selectedTaskId: .constant(nil))
+                .toolbar { newTaskToolbar(.today) }
+        case .inbox:
+            TaskListView(filter: .inbox, selectedTaskId: .constant(nil))
+                .toolbar { newTaskToolbar(.inbox) }
+        case .lists:
+            AreasView()
+        case .habits:
+            HabitsView()
+        case .timer:
+            TimerView()
+        }
+    }
+
+    @ToolbarContentBuilder
+    private func newTaskToolbar(_ filter: TaskFilter) -> some ToolbarContent {
+        ToolbarItem(placement: .primaryAction) {
+            NewTaskButton { appState.newTask(in: filter) }
         }
     }
 }
 
-// MARK: - iPhone tab definition
+private enum PhoneTab: CaseIterable {
+    case today, inbox, lists, habits, timer
 
-enum Tab: String, CaseIterable {
-    case today = "Today"
-    case inbox = "Inbox"
-    case projects = "Projects"
-    case habits = "Habits"
-    case timer = "Timer"
+    var title: String {
+        switch self {
+        case .today: "Today"
+        case .inbox: "Inbox"
+        case .lists: "Lists"
+        case .habits: "Habits"
+        case .timer: "Timer"
+        }
+    }
 
     var icon: String {
         switch self {
         case .today: "sun.max.fill"
         case .inbox: "tray.fill"
-        case .projects: "folder.fill"
+        case .lists: "square.stack"
         case .habits: "flame.fill"
         case .timer: "timer"
         }
     }
-}
 
-// MARK: - Detail loading wrapper
-
-/// Loads and displays task detail for the iPad detail column.
-///
-/// Uses `getTask(id:)` from CoreClient for lookup. Displays inline in
-/// the NavigationSplitView detail column (no NavigationStack push).
-private struct TaskDetailLoadingView: View {
-    @Environment(AppState.self) private var appState
-    let taskId: String
-
-    @State private var task: TaskItem?
-
-    var body: some View {
-        Group {
-            if let task {
-                TaskDetailView(task: task)
-            } else {
-                ProgressView()
-            }
-        }
-        .task(id: taskId) {
-            task = nil
-            task = try? await appState.client.getTask(id: taskId)
+    var sidebarItem: SidebarItem? {
+        switch self {
+        case .today: .today
+        case .inbox: .inbox
+        case .habits: .habits
+        case .timer: .timer
+        case .lists: nil
         }
     }
 }
+#endif

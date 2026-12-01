@@ -37,6 +37,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Recovery code** (#233): creating a vault shows a 26-character recovery code
   once. With it, a new device can open the vault or restore an encrypted backup
   without a password; it can be reset, which retires the old code.
+- **Tasks and areas in the app** (#236): Today (planned or due today, plus
+  overdue), Inbox, Upcoming, Logbook, and one list per area. Create and edit
+  tasks with a planned day, due date, estimate (`45m`, `1h30m`), and priority;
+  complete, reopen, plan for today or tomorrow, move between areas, and delete.
+  Areas have an optional weekly budget; when one is archived, its unplanned
+  open tasks show in the Inbox. On the Mac, drag tasks onto Today or an area in the sidebar.
+  Projects, tags, and Evening are no longer shown in the app.
 
 ### Changed
 
