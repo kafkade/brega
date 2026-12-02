@@ -119,6 +119,7 @@ actor BregaCoreClient: CoreClient {
 
     func completeTask(id: String) async throws {
         let sid = try await resolveTaskSid(id)
+        try await workspace.setUTCOffset()
         _ = try await workspace.completeTask(sid: sid)
     }
 
@@ -181,6 +182,8 @@ actor BregaCoreClient: CoreClient {
             projectId: nil,
             notes: nil
         )
+        // It may stop a focus session and credit it on today's local date.
+        try await workspace.setUTCOffset()
         return try await workspace.startTimer(new).asModel
     }
 
@@ -230,31 +233,39 @@ actor BregaCoreClient: CoreClient {
             plannedCycles: cycles,
             config: BregaDefaults.focusConfig
         )
+        // It may stop a focus session and credit it on today's local date.
+        try await workspace.setUTCOffset()
         return try await workspace.startFocus(new).asModel
     }
 
     func focusStatus() async throws -> FocusSessionItem? {
-        try await workspace.focusStatus()?.asModel
+        try await workspace.setUTCOffset()
+        return try await workspace.focusStatus()?.asModel
     }
 
     func completeFocusCycle(sid: UInt32) async throws -> FocusSessionItem {
-        try await workspace.completeFocusCycle(sid: sid).asModel
+        try await workspace.setUTCOffset()
+        return try await workspace.completeFocusCycle(sid: sid).asModel
     }
 
     func skipBreak(sid: UInt32) async throws -> FocusSessionItem {
-        try await workspace.skipFocusBreak(sid: sid).asModel
+        try await workspace.setUTCOffset()
+        return try await workspace.skipFocusBreak(sid: sid).asModel
     }
 
     func pauseFocus(sid: UInt32) async throws -> FocusSessionItem {
-        try await workspace.pauseFocus(sid: sid).asModel
+        try await workspace.setUTCOffset()
+        return try await workspace.pauseFocus(sid: sid).asModel
     }
 
     func resumeFocus(sid: UInt32) async throws -> FocusSessionItem {
-        try await workspace.resumeFocus(sid: sid).asModel
+        try await workspace.setUTCOffset()
+        return try await workspace.resumeFocus(sid: sid).asModel
     }
 
     func abortFocus(sid: UInt32) async throws -> FocusSessionItem {
-        try await workspace.abortFocus(sid: sid).asModel
+        try await workspace.setUTCOffset()
+        return try await workspace.abortFocus(sid: sid).asModel
     }
 
     func updateTimeZone() async throws {

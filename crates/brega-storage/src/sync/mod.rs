@@ -24,7 +24,7 @@ use time::format_description::well_known::Rfc3339;
 
 use brega_core::event::{DeviceId, EntityKind, EventOp, SignedEvent, VectorClock, verify};
 use brega_crypto::signature::VerifyingKey;
-use brega_sync::conflict::ConflictPolicy;
+use brega_sync::conflict::{ConflictPolicy, WriteOrder, WriteStamp, compare_writes};
 use brega_sync::engine::{IngestAction, process_incoming_event};
 use uuid::Uuid;
 
@@ -32,7 +32,9 @@ use crate::Error;
 use crate::event_log::{self, EventLog};
 use crate::vault::OpenVault;
 
-pub use state::{SyncConflict, list_conflicts, resolve_conflict};
+pub use state::{
+    FieldHistoryEntry, FieldVersion, SyncConflict, field_history, list_conflicts, resolve_conflict,
+};
 
 // ── Public configuration accessors ───────────────────────────────────
 
@@ -264,14 +266,9 @@ pub fn collect_local_changes(vault: &OpenVault) -> Result<Vec<SignedEvent>, Erro
                         &snap.content,
                         None,
                     )?;
-                    state::put_journal(
-                        conn,
-                        table.kind,
-                        snap.sync_id,
-                        &snap.content,
-                        signed.event.lamport,
-                    )?;
-                    state::set_heads(conn, table.kind, snap.sync_id, &[signed.event.id])?;
+                    let all: Vec<String> = snap.columns.iter().map(|(n, _)| n.clone()).collect();
+                    stamp_fields(conn, table, &signed, &snap.columns, &all)?;
+                    record_emitted(conn, &signed, Some(&snap.content))?;
                     produced.push(signed);
                 }
                 Some(entry) if entry.content != snap.content => {
@@ -284,6 +281,7 @@ pub fn collect_local_changes(vault: &OpenVault) -> Result<Vec<SignedEvent>, Erro
                     let parent = state::load_heads(conn, table.kind, snap.sync_id)?
                         .first()
                         .copied();
+                    let written = with_ignored(&fields, &snap.columns);
                     let signed = emit(
                         &log,
                         &mut clock,
@@ -295,14 +293,8 @@ pub fn collect_local_changes(vault: &OpenVault) -> Result<Vec<SignedEvent>, Erro
                         &content,
                         parent,
                     )?;
-                    state::put_journal(
-                        conn,
-                        table.kind,
-                        snap.sync_id,
-                        &content,
-                        signed.event.lamport,
-                    )?;
-                    state::set_heads(conn, table.kind, snap.sync_id, &[signed.event.id])?;
+                    stamp_fields(conn, table, &signed, &snap.columns, &written)?;
+                    record_emitted(conn, &signed, Some(&content))?;
                     produced.push(signed);
                 }
                 Some(_) => {}
@@ -330,14 +322,29 @@ pub fn collect_local_changes(vault: &OpenVault) -> Result<Vec<SignedEvent>, Erro
                 &payload,
                 parent,
             )?;
-            state::delete_journal(conn, table.kind, *sync_id)?;
-            state::set_heads(conn, table.kind, *sync_id, &[signed.event.id])?;
+            state::delete_field_versions(conn, table.kind, *sync_id)?;
+            record_emitted(conn, &signed, None)?;
             produced.push(signed);
         }
     }
 
     state::store_vector_clock(conn, &clock)?;
     Ok(produced)
+}
+
+/// After emitting a local event: journal what was sent (`None` for a
+/// delete) and make the event the entity's only head.
+fn record_emitted(
+    conn: &Connection,
+    signed: &SignedEvent,
+    content: Option<&[u8]>,
+) -> Result<(), Error> {
+    let (kind, id) = (signed.event.entity_kind, signed.event.entity_id);
+    match content {
+        Some(content) => state::put_journal(conn, kind, id, content, signed.event.lamport)?,
+        None => state::delete_journal(conn, kind, id)?,
+    }
+    state::set_heads(conn, kind, id, &[signed.event.id])
 }
 
 /// An Update's payload frame and changed field names.
@@ -492,7 +499,8 @@ pub struct IngestSummary {
     /// Number of foreign events applied (excludes duplicates already
     /// present locally).
     pub applied: usize,
-    /// Number of conflicts recorded for review.
+    /// Number of concurrent edits resolved automatically (latest edit
+    /// wins; losing values kept in [`field_history`]).
     pub conflicts: usize,
     /// Events of unknown entity kinds set aside for a later build.
     pub retained: usize,
@@ -676,22 +684,32 @@ fn ingest_known(vault: &OpenVault, events: &[SignedEvent]) -> Result<IngestSumma
         );
         clock = result.merged_clock.clone();
 
-        if !matches!(result.action, IngestAction::Discard) {
-            materialize(conn, &mut schemas, signed, &plaintext, &result.action)?;
-            refresh_journal(conn, &mut schemas, signed, &plaintext)?;
+        match result.action {
+            IngestAction::Discard => {}
+            IngestAction::Lost => {
+                // Kept in the log (and as a head), not applied; its values
+                // go to history so they can be recovered.
+                let won = result
+                    .conflicts
+                    .iter()
+                    .find(|c| c.losing_event_id == signed.event.id)
+                    .map(|c| c.winning_event_id);
+                if let Some(won) = won {
+                    record_lost(conn, &mut schemas, signed, &plaintext, won)?;
+                }
+            }
+            _ => {
+                materialize(conn, &mut schemas, signed, &plaintext, &result.action)?;
+                refresh_journal(conn, &mut schemas, signed, &plaintext)?;
+            }
         }
 
         event_log::insert_event(conn, signed)?;
         state::set_heads(conn, kind, entity_id, &result.new_heads)?;
 
-        for conflict in &result.conflicts {
-            let detail = format!(
-                "winner={} loser={} resolution={:?}",
-                conflict.winning_event_id, conflict.losing_event_id, conflict.resolution
-            );
-            state::record_conflict(conn, kind, entity_id, &detail)?;
-            summary.conflicts += 1;
-        }
+        // Resolved automatically (D-14): the latest edit stands and the
+        // losing values are in `sync_field_history`, not a review list.
+        summary.conflicts += result.conflicts.len();
         summary.applied += 1;
     }
 
@@ -727,39 +745,40 @@ fn materialize(
     let Some(table) = registry::table_for(signed.event.entity_kind) else {
         return Ok(());
     };
-    match &signed.event.op {
+    let event = &signed.event;
+    match &event.op {
         EventOp::Delete | EventOp::Purge => {
             let key_cols = row::decode_columns(plaintext)?;
+            if matches!(action, IngestAction::ApplyWithConflictLog) {
+                keep_concurrent_edits(conn, table, event, &key_cols)?;
+            }
+            state::delete_field_versions(conn, event.entity_kind, event.entity_id)?;
             // Tolerate already-absent rows; record but don't abort.
             if let Err(e) = row::delete_row(conn, table, &key_cols) {
                 state::record_conflict(
                     conn,
-                    signed.event.entity_kind,
-                    signed.event.entity_id,
+                    event.entity_kind,
+                    event.entity_id,
                     &format!("delete failed: {e}"),
                 )?;
             }
         }
         EventOp::Create | EventOp::Update { .. } | EventOp::Append { .. } | EventOp::Snapshot => {
-            let incoming = row::decode_columns(plaintext)?;
-            let merged = match action {
-                IngestAction::MergeFields { .. } => merge_fields(conn, table, signed, &incoming)?,
-                _ => incoming,
-            };
             // Columns from a newer schema are not materialized here; they
             // are carried in the journal frame instead (see refresh_journal).
             let known = schemas.columns(conn, table)?;
-            let merged: Vec<(String, Value)> = merged
+            let incoming: Vec<(String, Value)> = row::decode_columns(plaintext)?
                 .into_iter()
                 .filter(|(n, _)| known.contains(n))
                 .collect();
+            let merged = merge_fields(conn, table, event, &incoming)?;
             if let Err(e) = row::upsert_row(conn, table, &merged) {
                 // Constraint violations (e.g. UNIQUE tag name) become a
                 // recorded conflict rather than aborting the whole sync.
                 state::record_conflict(
                     conn,
-                    signed.event.entity_kind,
-                    signed.event.entity_id,
+                    event.entity_kind,
+                    event.entity_id,
                     &format!("materialize failed: {e}"),
                 )?;
             }
@@ -768,32 +787,231 @@ fn materialize(
     Ok(())
 }
 
-/// Field-level merge: overlay only the incoming `Update` fields onto the
-/// current local row, preserving disjoint local edits. Falls back to the
-/// full incoming snapshot if the row is absent locally.
-fn merge_fields(
+/// The fields an event writes: an Update's changed fields (plus the
+/// timestamps excluded from them); every non-key column for the rest.
+fn written_fields(
+    table: &registry::SyncTable,
+    op: &EventOp,
+    columns: &[(String, Value)],
+) -> Vec<String> {
+    if let EventOp::Update { fields } = op {
+        return with_ignored(fields, columns);
+    }
+    let keys = table.key_columns();
+    columns
+        .iter()
+        .map(|(n, _)| n.clone())
+        .filter(|n| !keys.contains(&n.as_str()))
+        .collect()
+}
+
+/// `fields` plus the merge-ignored timestamps present in `columns`.
+fn with_ignored(fields: &[String], columns: &[(String, Value)]) -> Vec<String> {
+    let mut out = fields.to_vec();
+    for f in MERGE_IGNORE_FIELDS {
+        if columns.iter().any(|(n, _)| n == f) && !out.iter().any(|o| o == f) {
+            out.push((*f).to_owned());
+        }
+    }
+    out
+}
+
+/// When an edit in `columns` was made: the row's `modified_at` if it has
+/// one (an event is produced at sync time, possibly long after the edit),
+/// else `fallback`.
+fn edit_time_of(columns: &[(String, Value)], fallback: OffsetDateTime) -> OffsetDateTime {
+    columns
+        .iter()
+        .find(|(n, _)| n == "modified_at")
+        .and_then(|(_, v)| match v {
+            Value::Text(t) => crate::repo::parse_timestamp(t).ok(),
+            _ => None,
+        })
+        .unwrap_or(fallback)
+}
+
+fn version_of(event: &brega_core::event::Event, columns: &[(String, Value)]) -> FieldVersion {
+    FieldVersion {
+        event_id: event.id,
+        device_id: event.device_id,
+        edit_time: edit_time_of(columns, event.created_at),
+    }
+}
+
+/// Record that a local event wrote `fields` of its row.
+fn stamp_fields(
     conn: &Connection,
     table: &registry::SyncTable,
     signed: &SignedEvent,
-    incoming: &[(String, rusqlite::types::Value)],
-) -> Result<Vec<(String, rusqlite::types::Value)>, Error> {
-    let EventOp::Update { fields } = &signed.event.op else {
-        return Ok(incoming.to_vec());
-    };
+    columns: &[(String, Value)],
+    fields: &[String],
+) -> Result<(), Error> {
+    let keys = table.key_columns();
+    let version = version_of(&signed.event, columns);
+    for f in fields.iter().filter(|f| !keys.contains(&f.as_str())) {
+        state::put_field_version(conn, table.kind, signed.event.entity_id, f, &version)?;
+    }
+    Ok(())
+}
+
+/// The vector clock of a logged event, if it's in the log.
+fn clock_of(conn: &Connection, event_id: Uuid) -> Result<Option<VectorClock>, Error> {
+    Ok(event_log::load_event_meta(conn, event_id)?.map(|e| e.vector_clock))
+}
+
+/// Merge an incoming Create/Update into the local row field by field: each
+/// field ends with the latest edit, the same on every device (R-07). A
+/// value that loses to a concurrent edit is kept in `sync_field_history`.
+fn merge_fields(
+    conn: &Connection,
+    table: &registry::SyncTable,
+    event: &brega_core::event::Event,
+    incoming: &[(String, Value)],
+) -> Result<Vec<(String, Value)>, Error> {
+    let written = written_fields(table, &event.op, incoming);
+    let mine = version_of(event, incoming);
     let key_cols = row::key_columns_of(table, incoming)?;
     let Some(mut current) = row::load_row(conn, table, &key_cols)? else {
+        for f in &written {
+            state::put_field_version(conn, event.entity_kind, event.entity_id, f, &mine)?;
+        }
         return Ok(incoming.to_vec());
     };
-    for field in fields {
-        if let Some((_, new_val)) = incoming.iter().find(|(n, _)| n == field) {
-            if let Some(slot) = current.iter_mut().find(|(n, _)| n == field) {
-                slot.1 = new_val.clone();
-            } else {
-                current.push((field.clone(), new_val.clone()));
+    let versions = state::load_field_versions(conn, event.entity_kind, event.entity_id)?;
+    let incoming_stamp = WriteStamp {
+        event_id: mine.event_id,
+        device_id: mine.device_id,
+        edit_time: mine.edit_time,
+        clock: &event.vector_clock,
+    };
+    for field in &written {
+        let Some(new_value) = incoming.iter().find(|(n, _)| n == field).map(|(_, v)| v) else {
+            continue;
+        };
+        let local = versions.get(field);
+        let order = match local {
+            // Never written since sync tracked fields: take it.
+            None => WriteOrder::IncomingAfter,
+            Some(v) => clock_of(conn, v.event_id)?.map_or(WriteOrder::IncomingAfter, |clock| {
+                compare_writes(
+                    &incoming_stamp,
+                    &WriteStamp {
+                        event_id: v.event_id,
+                        device_id: v.device_id,
+                        edit_time: v.edit_time,
+                        clock: &clock,
+                    },
+                )
+            }),
+        };
+        let slot = current.iter().position(|(n, _)| n == field);
+        let old_value = slot.map_or(Value::Null, |i| current[i].1.clone());
+        let contested = order.concurrent()
+            && old_value != *new_value
+            && !MERGE_IGNORE_FIELDS.contains(&field.as_str());
+        if order.incoming_stands() {
+            if contested && let Some(v) = local {
+                state::record_field_history(
+                    conn,
+                    event.entity_kind,
+                    event.entity_id,
+                    field,
+                    &old_value,
+                    v.event_id,
+                    event.id,
+                )?;
             }
+            match slot {
+                Some(i) => current[i].1 = new_value.clone(),
+                None => current.push((field.clone(), new_value.clone())),
+            }
+            state::put_field_version(conn, event.entity_kind, event.entity_id, field, &mine)?;
+        } else if contested && let Some(v) = local {
+            state::record_field_history(
+                conn,
+                event.entity_kind,
+                event.entity_id,
+                field,
+                new_value,
+                event.id,
+                v.event_id,
+            )?;
         }
     }
     Ok(current)
+}
+
+/// A delete wins over concurrent local edits: keep the values they wrote.
+fn keep_concurrent_edits(
+    conn: &Connection,
+    table: &registry::SyncTable,
+    delete: &brega_core::event::Event,
+    key_cols: &[(String, Value)],
+) -> Result<(), Error> {
+    let Some(current) = row::load_row(conn, table, key_cols)? else {
+        return Ok(());
+    };
+    let versions = state::load_field_versions(conn, delete.entity_kind, delete.entity_id)?;
+    for (field, v) in &versions {
+        if MERGE_IGNORE_FIELDS.contains(&field.as_str()) {
+            continue;
+        }
+        let concurrent =
+            clock_of(conn, v.event_id)?.is_some_and(|c| !c.happens_before(&delete.vector_clock));
+        if !concurrent {
+            continue;
+        }
+        if let Some((_, value)) = current.iter().find(|(n, _)| n == field) {
+            state::record_field_history(
+                conn,
+                delete.entity_kind,
+                delete.entity_id,
+                field,
+                value,
+                v.event_id,
+                delete.id,
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// An incoming write that lost to a concurrent delete: keep its values.
+fn record_lost(
+    conn: &Connection,
+    schemas: &mut SchemaCache,
+    signed: &SignedEvent,
+    plaintext: &[u8],
+    won: Uuid,
+) -> Result<(), Error> {
+    let Some(table) = registry::table_for(signed.event.entity_kind) else {
+        return Ok(());
+    };
+    if matches!(signed.event.op, EventOp::Delete | EventOp::Purge) {
+        return Ok(());
+    }
+    let known = schemas.columns(conn, table)?;
+    let incoming: Vec<(String, Value)> = row::decode_columns(plaintext)?
+        .into_iter()
+        .filter(|(n, _)| known.contains(n))
+        .collect();
+    for field in written_fields(table, &signed.event.op, &incoming) {
+        if MERGE_IGNORE_FIELDS.contains(&field.as_str()) {
+            continue;
+        }
+        if let Some((_, value)) = incoming.iter().find(|(n, _)| *n == field) {
+            state::record_field_history(
+                conn,
+                signed.event.entity_kind,
+                signed.event.entity_id,
+                &field,
+                value,
+                signed.event.id,
+                won,
+            )?;
+        }
+    }
+    Ok(())
 }
 
 /// After materializing a remote event, rewrite the journal entry from the

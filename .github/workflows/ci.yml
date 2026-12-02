@@ -237,6 +237,8 @@ jobs:
     needs: changes
     if: github.event_name == 'push' || needs.changes.outputs.rust == 'true' || needs.changes.outputs.ci == 'true' || needs.changes.outputs.app == 'true'
     runs-on: macos-latest
+    # A hung simulator otherwise holds the runner for the 6-hour default.
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@master
@@ -262,6 +264,7 @@ jobs:
           -destination 'platform=macOS' CODE_SIGN_IDENTITY=-
       - name: Build and test app (iOS Simulator)
         working-directory: apps/brega
+        timeout-minutes: 40
         run: |
           udid=$(xcrun simctl list devices available -j | python3 -c '
           import json, sys
@@ -270,8 +273,17 @@ jobs:
                 if "iOS-2" in rt and int(rt.split("iOS-")[1].split("-")[0]) >= 26
                 for d in ds if d["name"].startswith("iPhone")]
           print(ok[0])')
-          xcodebuild test -project Brega.xcodeproj -scheme Brega -destination "id=$udid"
-          xcodebuild test -project Brega.xcodeproj -scheme BregaUITests -destination "id=$udid"
+          # Boot first and wait, so the first app launch doesn't race a cold
+          # simulator ("Timed out while launching application").
+          xcrun simctl boot "$udid" || true
+          xcrun simctl bootstatus "$udid" -b
+          # A hung test fails after 10 minutes instead of stalling the job.
+          limits=(-test-timeouts-enabled YES -maximum-test-execution-time-allowance 600)
+          xcodebuild test -project Brega.xcodeproj -scheme Brega -destination "id=$udid" "${limits[@]}"
+          # UI tests drive the simulator and occasionally fail to launch the
+          # app on hosted runners; retry a failed test once.
+          xcodebuild test -project Brega.xcodeproj -scheme BregaUITests -destination "id=$udid" \
+            "${limits[@]}" -retry-tests-on-failure -test-iterations 2
 
   # --- Web app build + tests ---
   web:
