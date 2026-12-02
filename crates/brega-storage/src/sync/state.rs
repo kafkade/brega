@@ -361,3 +361,174 @@ pub fn resolve_conflict(conn: &Connection, id: Uuid) -> Result<bool, Error> {
     )?;
     Ok(n > 0)
 }
+
+// ── field versions and history (R-07) ────────────────────────────────
+
+/// The write a synced field holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FieldVersion {
+    /// The event that wrote it.
+    pub event_id: Uuid,
+    /// The device that made the edit.
+    pub device_id: DeviceId,
+    /// When the edit was made.
+    pub edit_time: OffsetDateTime,
+}
+
+/// The versions of an entity's fields, by field name.
+pub fn load_field_versions(
+    conn: &Connection,
+    kind: EntityKind,
+    entity_id: Uuid,
+) -> Result<std::collections::HashMap<String, FieldVersion>, Error> {
+    let mut stmt = conn.prepare(
+        "SELECT field, event_id, device_id, edit_time FROM sync_field_versions
+         WHERE entity_kind = ?1 AND entity_id = ?2",
+    )?;
+    let mut rows = stmt.query(params![kind.as_str(), entity_id.as_bytes().to_vec()])?;
+    let mut out = std::collections::HashMap::new();
+    while let Some(row) = rows.next()? {
+        let field: String = row.get(0)?;
+        let event: Vec<u8> = row.get(1)?;
+        let device: Vec<u8> = row.get(2)?;
+        let time: String = row.get(3)?;
+        out.insert(
+            field,
+            FieldVersion {
+                event_id: uuid_from(&event)?,
+                device_id: DeviceId::from_bytes(
+                    device.try_into().map_err(|_| Error::EventLogIntegrity)?,
+                ),
+                edit_time: crate::repo::parse_timestamp(&time)?,
+            },
+        );
+    }
+    Ok(out)
+}
+
+/// Record that `field` now holds `version`'s write.
+pub fn put_field_version(
+    conn: &Connection,
+    kind: EntityKind,
+    entity_id: Uuid,
+    field: &str,
+    version: &FieldVersion,
+) -> Result<(), Error> {
+    conn.execute(
+        "INSERT INTO sync_field_versions (entity_kind, entity_id, field, event_id, device_id, edit_time)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+         ON CONFLICT (entity_kind, entity_id, field) DO UPDATE
+         SET event_id = excluded.event_id, device_id = excluded.device_id,
+             edit_time = excluded.edit_time",
+        params![
+            kind.as_str(),
+            entity_id.as_bytes().to_vec(),
+            field,
+            version.event_id.as_bytes().to_vec(),
+            version.device_id.as_bytes().to_vec(),
+            crate::repo::format_timestamp(version.edit_time)?,
+        ],
+    )?;
+    Ok(())
+}
+
+/// Forget an entity's field versions (it was deleted).
+pub fn delete_field_versions(
+    conn: &Connection,
+    kind: EntityKind,
+    entity_id: Uuid,
+) -> Result<(), Error> {
+    conn.execute(
+        "DELETE FROM sync_field_versions WHERE entity_kind = ?1 AND entity_id = ?2",
+        params![kind.as_str(), entity_id.as_bytes().to_vec()],
+    )?;
+    Ok(())
+}
+
+/// A value that lost to a concurrent edit or delete.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FieldHistoryEntry {
+    /// Entity kind (`EntityKind::as_str`).
+    pub entity_kind: String,
+    /// Entity sync id (the row's id for uuid-keyed tables).
+    pub entity_id: Uuid,
+    /// Column name.
+    pub field: String,
+    /// The losing value, as it was stored.
+    pub value: rusqlite::types::Value,
+    /// The event whose write lost.
+    pub lost_event_id: Uuid,
+    /// The event that won.
+    pub won_event_id: Uuid,
+    /// When this device recorded it.
+    pub recorded_at: OffsetDateTime,
+}
+
+/// Keep a losing value (once per entity, field, and losing event).
+#[allow(clippy::too_many_arguments)]
+pub fn record_field_history(
+    conn: &Connection,
+    kind: EntityKind,
+    entity_id: Uuid,
+    field: &str,
+    value: &rusqlite::types::Value,
+    lost_event_id: Uuid,
+    won_event_id: Uuid,
+) -> Result<(), Error> {
+    conn.execute(
+        "INSERT INTO sync_field_history
+             (entity_kind, entity_id, field, value, lost_event_id, won_event_id, recorded_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+         ON CONFLICT (entity_kind, entity_id, field, lost_event_id) DO NOTHING",
+        params![
+            kind.as_str(),
+            entity_id.as_bytes().to_vec(),
+            field,
+            value,
+            lost_event_id.as_bytes().to_vec(),
+            won_event_id.as_bytes().to_vec(),
+            crate::repo::format_timestamp(OffsetDateTime::now_utc())?,
+        ],
+    )?;
+    Ok(())
+}
+
+/// Values of one entity that lost to concurrent edits or deletes, oldest
+/// first.
+///
+/// # Errors
+/// [`Error::Sqlite`] on query failure, or [`Error::EventLogIntegrity`] /
+/// [`Error::Core`] on malformed rows.
+pub fn field_history(
+    conn: &Connection,
+    kind: EntityKind,
+    entity_id: Uuid,
+) -> Result<Vec<FieldHistoryEntry>, Error> {
+    let mut stmt = conn.prepare(
+        "SELECT entity_kind, entity_id, field, value, lost_event_id, won_event_id, recorded_at
+         FROM sync_field_history WHERE entity_kind = ?1 AND entity_id = ?2
+         ORDER BY id",
+    )?;
+    let mut rows = stmt.query(params![kind.as_str(), entity_id.as_bytes().to_vec()])?;
+    let mut out = Vec::new();
+    while let Some(row) = rows.next()? {
+        let entity: Vec<u8> = row.get(1)?;
+        let lost: Vec<u8> = row.get(4)?;
+        let won: Vec<u8> = row.get(5)?;
+        let recorded: String = row.get(6)?;
+        out.push(FieldHistoryEntry {
+            entity_kind: row.get(0)?,
+            entity_id: uuid_from(&entity)?,
+            field: row.get(2)?,
+            value: row.get(3)?,
+            lost_event_id: uuid_from(&lost)?,
+            won_event_id: uuid_from(&won)?,
+            recorded_at: crate::repo::parse_timestamp(&recorded)?,
+        });
+    }
+    Ok(out)
+}
+
+fn uuid_from(bytes: &[u8]) -> Result<Uuid, Error> {
+    Uuid::from_slice(bytes).map_err(|_| Error::EventLogIntegrity)
+}

@@ -123,10 +123,11 @@ fn two_device_sync_converges_and_server_stores_only_ciphertext() {
     }
 }
 
-/// Concurrent edits to the same field on two devices must surface a
-/// conflict for review — no silent last-write-wins (ADR-003).
+/// Concurrent edits to the same field on two devices converge: both end
+/// with the later edit, and nothing is left for review (R-07; ADR-003
+/// amendment).
 #[test]
-fn concurrent_same_field_edits_surface_a_conflict() {
+fn concurrent_same_field_edits_converge() {
     let server = TestServer::start();
     let dir = tempfile::tempdir().expect("work dir");
     let a = Device::new(dir.path(), "a");
@@ -142,41 +143,30 @@ fn concurrent_same_field_edits_surface_a_conflict() {
     assert!(b.tasks().iter().any(|t| t.title == "GammaZZ"));
 
     // Both devices edit the SAME field (title) while neither has seen the
-    // other's change.
+    // other's change; B edits last.
     let gamma_a = a.sid_for("GammaZZ");
     let gamma_b = b.sid_for("GammaZZ");
     a.run(&["modify", &gamma_a.to_string(), "title:GammaFromAZZ"]);
+    std::thread::sleep(std::time::Duration::from_millis(20));
     b.run(&["modify", &gamma_b.to_string(), "title:GammaFromBZZ"]);
 
-    // A pushes first; B then pushes its own and pulls A's conflicting edit.
     a.run(&["sync"]);
-    let b_sync = b.run(&["sync"]);
+    b.run(&["sync"]);
+    a.run(&["sync"]);
 
-    // The sync output flags the conflict, and `brega sync conflicts` lists
-    // it for review rather than silently clobbering.
-    assert!(
-        b_sync.contains("conflicts 1") || b_sync.contains("Review conflicts"),
-        "expected B's sync to report a conflict, got:\n{b_sync}"
-    );
-    let conflicts = b.run(&["sync", "conflicts"]);
-    assert!(
-        conflicts.contains("Unresolved conflicts"),
-        "expected an unresolved conflict on B, got:\n{conflicts}"
-    );
-    assert!(
-        !conflicts.contains("No unresolved conflicts"),
-        "B silently clobbered the concurrent edit"
-    );
-
-    // The conflict is resolvable (what `brega sync resolve <id>` drives).
-    let id = parse_first_conflict_id(&conflicts);
-    let resolved = b.run(&["sync", "resolve", &id]);
-    assert!(resolved.contains("Resolved"), "resolve failed: {resolved}");
-    let after = b.run(&["sync", "conflicts"]);
-    assert!(
-        after.contains("No unresolved conflicts"),
-        "conflict still listed after resolve:\n{after}"
-    );
+    for device in [&a, &b] {
+        let titles: Vec<String> = device.tasks().into_iter().map(|t| t.title).collect();
+        assert!(
+            titles.contains(&"GammaFromBZZ".to_owned())
+                && !titles.contains(&"GammaFromAZZ".to_owned()),
+            "both devices keep the later edit, got {titles:?}"
+        );
+        let conflicts = device.run(&["sync", "conflicts"]);
+        assert!(
+            conflicts.contains("No unresolved conflicts"),
+            "nothing left for review:\n{conflicts}"
+        );
+    }
 }
 
 /// The client path must not reach a self-hosted server unauthenticated: a
@@ -284,18 +274,4 @@ fn clone_restore_reconciles_before_push_then_clears_flag() {
         !second_sync.contains("Reconciled remote history before pushing"),
         "reconcile-before-push must be one-shot; second sync still reconciled:\n{second_sync}"
     );
-}
-
-/// Extract the first conflict id (the `[uuid]` token) from `brega sync
-/// conflicts` output.
-fn parse_first_conflict_id(listing: &str) -> String {
-    for line in listing.lines() {
-        let line = line.trim();
-        if let Some(rest) = line.strip_prefix('[')
-            && let Some(end) = rest.find(']')
-        {
-            return rest[..end].to_string();
-        }
-    }
-    panic!("no conflict id in:\n{listing}");
 }

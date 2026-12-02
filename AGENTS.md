@@ -60,9 +60,10 @@ Code prefix and `tock-server.db` filenames keep the old name.
    `sync/registry.rs`.
 5. **Timestamps** are written only through `repo::format_timestamp` (fixed-width
    UTC, 9 fractional digits) so text `ORDER BY`/range queries are chronological.
-6. **Concurrent same-field edits are not silently overwritten**: they are
-   recorded as conflicts (ADR-003); v1 moves to automatic merge with history
-   (#241).
+6. **Concurrent same-field edits converge**: each synced field is a
+   last-edit-wins register (`sync_field_versions`); the losing value is kept
+   in `sync_field_history` (ADR-003 amendment, D-14). A delete beats a
+   concurrent edit. Collect local changes before ingesting remote ones.
 7. **Methodology-neutral**: offer views and signals, never enforce a workflow.
 
 ## Conventions

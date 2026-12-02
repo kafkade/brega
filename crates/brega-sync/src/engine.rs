@@ -39,8 +39,13 @@ pub enum IngestAction {
         /// The concurrent head event id that was merged with.
         merged_with: Uuid,
     },
-    /// Apply the event, but log the conflict for user review.
+    /// Apply the event; it was concurrent with other heads. Storage
+    /// resolves fields with [`crate::conflict::compare_writes`].
     ApplyWithConflictLog,
+    /// Don't materialize the event: it loses to a concurrent head (an
+    /// update or re-create against a winning delete, or a delete against a
+    /// winning update). It is still recorded and becomes a head.
+    Lost,
 }
 
 /// Result of processing a single incoming event.
@@ -153,6 +158,7 @@ fn resolve_concurrent_heads(
 ) -> IngestResult {
     let mut all_conflicts = Vec::new();
     let mut action = IngestAction::Apply;
+    let mut lost = false;
 
     // Process conflicts with each concurrent head.
     for concurrent_head_id in &classification.concurrent_with {
@@ -163,6 +169,15 @@ fn resolve_concurrent_heads(
         if let Some(e) = entry {
             all_conflicts.push(e);
         }
+        lost |= match &resolution {
+            ConflictResolution::DeleteWins {
+                delete_event_id, ..
+            } => *delete_event_id != incoming.id,
+            ConflictResolution::UpdateWins {
+                update_event_id, ..
+            } => *update_event_id != incoming.id,
+            _ => false,
+        };
         match resolution {
             ConflictResolution::FieldMerge { .. } => {
                 action = IngestAction::MergeFields {
@@ -189,7 +204,7 @@ fn resolve_concurrent_heads(
     new_heads.push(incoming.id);
 
     IngestResult {
-        action,
+        action: if lost { IngestAction::Lost } else { action },
         new_heads,
         conflicts: all_conflicts,
         merged_clock: merged_clock.clone(),
@@ -225,6 +240,47 @@ mod tests {
             payload_aad: vec![],
             created_at: time::OffsetDateTime::from_unix_timestamp(1_700_000_000).expect("ts"),
         }
+    }
+
+    #[test]
+    fn an_update_or_create_against_a_concurrent_delete_is_lost() {
+        let mut vc_a = VectorClock::default();
+        vc_a.0.insert(dev_a(), 2);
+        let mut vc_b = VectorClock::default();
+        vc_b.0.insert(dev_b(), 2);
+        let delete = make_event(dev_a(), 2, vc_a, EventOp::Delete);
+        for op in [
+            EventOp::Create,
+            EventOp::Update {
+                fields: vec!["title".into()],
+            },
+        ] {
+            let incoming = make_event(dev_b(), 2, vc_b.clone(), op);
+            let result = process_incoming_event(
+                &incoming,
+                std::slice::from_ref(&delete),
+                &VectorClock::default(),
+                ConflictPolicy::default(),
+            );
+            assert_eq!(result.action, IngestAction::Lost);
+            assert!(result.new_heads.contains(&incoming.id), "still recorded");
+        }
+        // The other way round, the delete applies.
+        let update = make_event(
+            dev_b(),
+            2,
+            vc_b,
+            EventOp::Update {
+                fields: vec!["title".into()],
+            },
+        );
+        let result = process_incoming_event(
+            &delete,
+            std::slice::from_ref(&update),
+            &VectorClock::default(),
+            ConflictPolicy::default(),
+        );
+        assert_eq!(result.action, IngestAction::ApplyWithConflictLog);
     }
 
     #[test]

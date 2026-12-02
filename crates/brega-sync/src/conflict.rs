@@ -17,11 +17,16 @@
 //! | Case | Rule |
 //! |------|------|
 //! | Concurrent `Update`s, disjoint fields | Field-level merge |
-//! | Concurrent `Update`s, same field | LWW (lamport DESC, device_id ASC) |
-//! | Concurrent `Update` + `Delete` | Configurable (default: delete wins) |
+//! | Concurrent `Update`s, same field | LWW (`lamport` DESC, `device_id` ASC) |
+//! | Concurrent `Delete` + any other op (`Update`, `Create`, …) | Configurable (default: delete wins) |
 //! | Concurrent `Append`s | Both apply (commutative) |
 //! | Concurrent `Delete`s | Idempotent |
-//! | Concurrent `Create` same entity_id | Tie-break by device_id |
+//! | Concurrent `Create` same `entity_id` | Tie-break by `device_id` |
+//!
+//! Storage materializes concurrent writes field by field with
+//! [`compare_writes`]: each field ends with the latest edit on every
+//! device, and the losing value is kept in history (D-14, amending
+//! ADR-003's review-only handling).
 
 use std::collections::BTreeSet;
 
@@ -221,17 +226,18 @@ pub fn resolve_concurrent(
             resolve_concurrent_updates(event_a, event_b, fa, fb)
         }
 
-        // Update vs Delete.
-        (EventOp::Update { .. }, EventOp::Delete) | (EventOp::Delete, EventOp::Update { .. }) => {
-            resolve_update_vs_delete(event_a, event_b, policy)
-        }
-
         // Concurrent Appends — both apply (commutative).
         (EventOp::Append { .. }, EventOp::Append { .. }) => (ConflictResolution::BothApply, None),
 
         // Concurrent Deletes/Purges — idempotent.
         (EventOp::Delete | EventOp::Purge, EventOp::Delete | EventOp::Purge) => {
             (ConflictResolution::Idempotent, None)
+        }
+
+        // A delete against any other op (an update, or a re-create of a
+        // deterministic id): one policy for all, so both devices agree.
+        (EventOp::Delete | EventOp::Purge, _) | (_, EventOp::Delete | EventOp::Purge) => {
+            resolve_update_vs_delete(event_a, event_b, policy)
         }
 
         // Concurrent Creates with same entity_id — deterministic tie-break.
@@ -321,7 +327,7 @@ fn resolve_update_vs_delete(
     event_b: &Event,
     policy: ConflictPolicy,
 ) -> (ConflictResolution, Option<ConflictEntry>) {
-    let (update_ev, delete_ev) = if matches!(event_a.op, EventOp::Delete) {
+    let (update_ev, delete_ev) = if matches!(event_a.op, EventOp::Delete | EventOp::Purge) {
         (event_b, event_a)
     } else {
         (event_a, event_b)
@@ -377,6 +383,74 @@ fn resolve_update_vs_delete(
     }
 }
 
+/// One write of a field: the event that wrote it and when the edit was
+/// made.
+#[derive(Clone, Copy, Debug)]
+pub struct WriteStamp<'a> {
+    /// The event that carried the write.
+    pub event_id: Uuid,
+    /// The device that made it.
+    pub device_id: brega_core::event::DeviceId,
+    /// When the edit was made (the row's modification time where it has
+    /// one, else when the event was produced).
+    pub edit_time: OffsetDateTime,
+    /// The event's vector clock.
+    pub clock: &'a brega_core::event::VectorClock,
+}
+
+/// How an incoming write of a field compares with the local one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WriteOrder {
+    /// The same write.
+    Same,
+    /// The incoming write was made after the local one (causally).
+    IncomingAfter,
+    /// The incoming write was made before the local one (causally).
+    IncomingBefore,
+    /// Concurrent; the incoming write is the latest edit and wins.
+    IncomingWins,
+    /// Concurrent; the local write is the latest edit and wins.
+    LocalWins,
+}
+
+impl WriteOrder {
+    /// Whether the incoming value should be stored.
+    #[must_use]
+    pub const fn incoming_stands(self) -> bool {
+        matches!(self, Self::IncomingAfter | Self::IncomingWins)
+    }
+
+    /// Whether the two writes were concurrent (a value was lost).
+    #[must_use]
+    pub const fn concurrent(self) -> bool {
+        matches!(self, Self::IncomingWins | Self::LocalWins)
+    }
+}
+
+/// Order two writes of the same field, the same way on every device.
+///
+/// A write made after the other (by vector clock) wins. Concurrent writes
+/// go to the later edit time, then the lower device id, then the lower
+/// event id, so the result doesn't depend on arrival order.
+#[must_use]
+pub fn compare_writes(incoming: &WriteStamp<'_>, local: &WriteStamp<'_>) -> WriteOrder {
+    if incoming.event_id == local.event_id {
+        return WriteOrder::Same;
+    }
+    if local.clock.happens_before(incoming.clock) {
+        return WriteOrder::IncomingAfter;
+    }
+    if incoming.clock.happens_before(local.clock) {
+        return WriteOrder::IncomingBefore;
+    }
+    let key = |s: &WriteStamp<'_>| (std::cmp::Reverse(s.edit_time), s.device_id, s.event_id);
+    if key(incoming) < key(local) {
+        WriteOrder::IncomingWins
+    } else {
+        WriteOrder::LocalWins
+    }
+}
+
 /// Deterministic last-writer-wins tie-break.
 ///
 /// Winner: higher `lamport`. If equal, lower `device_id` (lexicographic).
@@ -423,6 +497,61 @@ mod tests {
     }
     fn dev_b() -> DeviceId {
         DeviceId([2; 16])
+    }
+
+    fn clock(entries: &[(DeviceId, u64)]) -> VectorClock {
+        VectorClock(entries.iter().copied().collect())
+    }
+
+    fn stamp(device: DeviceId, secs: i64, vc: &VectorClock) -> WriteStamp<'_> {
+        WriteStamp {
+            event_id: Uuid::now_v7(),
+            device_id: device,
+            edit_time: OffsetDateTime::from_unix_timestamp(1_700_000_000 + secs).expect("ts"),
+            clock: vc,
+        }
+    }
+
+    #[test]
+    fn a_write_made_after_another_wins_whatever_its_time() {
+        let before = clock(&[(dev_a(), 1)]);
+        let after = clock(&[(dev_a(), 1), (dev_b(), 1)]);
+        // B saw A's write, then edited with a clock running behind.
+        let a = stamp(dev_a(), 100, &before);
+        let b = stamp(dev_b(), 0, &after);
+        assert_eq!(compare_writes(&b, &a), WriteOrder::IncomingAfter);
+        assert_eq!(compare_writes(&a, &b), WriteOrder::IncomingBefore);
+        assert!(!compare_writes(&b, &a).concurrent());
+    }
+
+    #[test]
+    fn concurrent_writes_go_to_the_latest_edit_on_both_sides() {
+        let ca = clock(&[(dev_a(), 1)]);
+        let cb = clock(&[(dev_b(), 1)]);
+        let early = stamp(dev_a(), 10, &ca);
+        let late = stamp(dev_b(), 20, &cb);
+        assert_eq!(compare_writes(&late, &early), WriteOrder::IncomingWins);
+        assert_eq!(compare_writes(&early, &late), WriteOrder::LocalWins);
+
+        // Same edit time: the lower device id wins, from either side.
+        let a = stamp(dev_a(), 10, &ca);
+        let b = stamp(dev_b(), 10, &cb);
+        assert_eq!(compare_writes(&a, &b), WriteOrder::IncomingWins);
+        assert_eq!(compare_writes(&b, &a), WriteOrder::LocalWins);
+        assert_eq!(compare_writes(&a, &a), WriteOrder::Same);
+    }
+
+    #[test]
+    fn a_delete_beats_a_concurrent_create_or_update_by_default() {
+        let delete = make_event(dev_a(), 2, clock(&[(dev_a(), 2)]), EventOp::Delete);
+        let create = make_event(dev_b(), 2, clock(&[(dev_b(), 2)]), EventOp::Create);
+        for (x, y) in [(&delete, &create), (&create, &delete)] {
+            let (resolution, _) = resolve_concurrent(x, y, ConflictPolicy::default());
+            assert!(matches!(
+                resolution,
+                ConflictResolution::DeleteWins { delete_event_id, .. } if delete_event_id == delete.id
+            ));
+        }
     }
 
     // ── classify tests ───────────────────────────────────────────────

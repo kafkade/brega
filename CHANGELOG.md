@@ -78,6 +78,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Concurrent edits merge automatically** (#241, R-07): when two devices
+  change the same field while apart, both end up with the latest edit and the
+  other value is kept in history, instead of the edit being flagged for
+  review. A delete beats a concurrent edit on every device, and the edit's
+  values are kept.
 - **Vault format v3** (#233, [ADR-022](docs/adr/ADR-022-vault-format-v3.md)):
   a vault is now a `.bregavault` folder holding a header and an encrypted
   database. **Breaking:** vaults from earlier builds no longer open; export them
@@ -94,6 +99,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Sync convergence** (#241): two devices editing the same field, or one
+  deleting what the other edited, no longer end up with different data after
+  syncing.
 - **Habit streaks** (#239): streaks no longer use UTC days (a late-evening
   log could count for the next day), drop to 0 as soon as a day is missed
   instead of at the next log, and logging the same habit twice in a day no

@@ -171,12 +171,8 @@ fn wire_frames_are_ciphertext_only() {
     );
 }
 
-#[test]
-fn concurrent_same_field_edits_surface_a_conflict() {
-    let dir = tempfile::tempdir().expect("tmp");
-    let (a, b) = two_devices(dir.path());
-
-    // Shared starting point: a task known to both devices.
+/// A task known to both devices; returns its id and its sid on each.
+fn shared_task(a: &OpenVault, b: &OpenVault) -> (uuid::Uuid, u32, u32) {
     let task = task_repo::insert(
         a.connection(),
         &NewTask {
@@ -186,69 +182,225 @@ fn concurrent_same_field_edits_surface_a_conflict() {
         &UrgencyConfig::default(),
     )
     .expect("insert");
-    ship(&a, &b);
-    ship(&b, &a);
+    ship(a, b);
+    ship(b, a);
+    let sid = |v: &OpenVault| {
+        task_repo::get_by_id(v.connection(), task.id)
+            .expect("get")
+            .expect("present")
+            .sid
+    };
+    (task.id, sid(a), sid(b))
+}
 
-    let sid_a = task_repo::get_by_id(a.connection(), task.id)
-        .expect("get")
-        .expect("present")
-        .sid;
-    let sid_b = task_repo::get_by_id(b.connection(), task.id)
-        .expect("get")
-        .expect("present")
-        .sid;
-
-    // Both devices edit the SAME field while offline.
+fn retitle(v: &OpenVault, sid: u32, title: &str) {
     task_repo::update(
-        a.connection(),
-        sid_a,
+        v.connection(),
+        sid,
         &TaskPatch {
-            title: Some("plan trip to Lisbon".into()),
+            title: Some(title.into()),
             ..Default::default()
         },
         &UrgencyConfig::default(),
     )
-    .expect("update a");
-    task_repo::update(
+    .expect("update");
+    // Distinct edit times.
+    std::thread::sleep(std::time::Duration::from_millis(5));
+}
+
+fn title_on(v: &OpenVault, id: uuid::Uuid) -> Option<String> {
+    task_repo::get_by_id(v.connection(), id)
+        .expect("get")
+        .map(|t| t.title)
+}
+
+fn lost_titles(v: &OpenVault, id: uuid::Uuid) -> Vec<String> {
+    sync::field_history(v.connection(), brega_core::event::EntityKind::Task, id)
+        .expect("history")
+        .into_iter()
+        .filter(|h| h.field == "title")
+        .map(|h| match h.value {
+            rusqlite::types::Value::Text(t) => t,
+            other => panic!("unexpected {other:?}"),
+        })
+        .collect()
+}
+
+#[test]
+fn concurrent_same_field_edits_converge_to_the_latest_and_keep_the_other() {
+    // Either device may make the later edit; the result is the same.
+    for later_on_b in [true, false] {
+        let dir = tempfile::tempdir().expect("tmp");
+        let (a, b) = two_devices(dir.path());
+        let (id, sid_a, sid_b) = shared_task(&a, &b);
+
+        if later_on_b {
+            retitle(&a, sid_a, "plan trip to Lisbon");
+            retitle(&b, sid_b, "plan trip to Tokyo");
+        } else {
+            retitle(&b, sid_b, "plan trip to Tokyo");
+            retitle(&a, sid_a, "plan trip to Lisbon");
+        }
+        let (latest, other) = if later_on_b {
+            ("plan trip to Tokyo", "plan trip to Lisbon")
+        } else {
+            ("plan trip to Lisbon", "plan trip to Tokyo")
+        };
+
+        sync_round(&a, &b);
+
+        for v in [&a, &b] {
+            assert_eq!(
+                title_on(v, id).as_deref(),
+                Some(latest),
+                "same value on both"
+            );
+            assert_eq!(lost_titles(v, id), vec![other.to_owned()], "loser kept");
+            assert!(
+                sync::list_conflicts(v.connection())
+                    .expect("list")
+                    .is_empty(),
+                "nothing left for review"
+            );
+        }
+        // Settled: another round sends nothing and changes nothing.
+        assert!(sync::collect_local_changes(&a).expect("collect").is_empty());
+        assert!(sync::collect_local_changes(&b).expect("collect").is_empty());
+    }
+}
+
+#[test]
+fn concurrent_edits_converge_whatever_order_they_arrive_in() {
+    let dir = tempfile::tempdir().expect("tmp");
+    let (a, b) = two_devices(dir.path());
+    let (id, sid_a, sid_b) = shared_task(&a, &b);
+    retitle(&a, sid_a, "first");
+    retitle(&b, sid_b, "second");
+    // B pushes and A pulls before A has pushed anything.
+    let eb = sync::collect_local_changes(&b).expect("collect b");
+    let ea = sync::collect_local_changes(&a).expect("collect a");
+    sync::ingest_events(&a, &eb).expect("a ingests");
+    sync::ingest_events(&b, &ea).expect("b ingests");
+    assert_eq!(title_on(&a, id), title_on(&b, id));
+    assert_eq!(title_on(&a, id).as_deref(), Some("second"));
+}
+
+#[test]
+fn a_delete_beats_a_concurrent_edit_on_both_devices() {
+    use brega_core::domain::time_block::{BlockSource, NewTimeBlock, TimeBlockPatch};
+    use brega_storage::repo::time_block_repo;
+
+    let dir = tempfile::tempdir().expect("tmp");
+    let (a, b) = two_devices(dir.path());
+    let start = time::OffsetDateTime::from_unix_timestamp(1_780_000_000).unwrap();
+    let block = time_block_repo::insert_completed(
+        a.connection(),
+        &NewTimeBlock {
+            title: "writing".into(),
+            task_id: None,
+            project_id: None,
+            notes: None,
+            source: BlockSource::Timer,
+        },
+        start,
+        start + time::Duration::hours(1),
+    )
+    .expect("block");
+    ship(&a, &b);
+    let sid_b = time_block_repo::list(b.connection(), true).expect("list")[0].sid;
+
+    // Offline: A deletes the block; B renames it.
+    time_block_repo::delete(a.connection(), block.sid).expect("delete on a");
+    time_block_repo::update(
         b.connection(),
         sid_b,
-        &TaskPatch {
-            title: Some("plan trip to Tokyo".into()),
-            ..Default::default()
+        &TimeBlockPatch {
+            title: Some("deep writing".into()),
+            ..TimeBlockPatch::default()
         },
-        &UrgencyConfig::default(),
     )
-    .expect("update b");
-
+    .expect("rename on b");
+    sync_round(&a, &b);
     sync_round(&a, &b);
 
-    // Per ADR-003 there is no silent last-write-wins: an overlapping
-    // edit on the same field must be recorded for review rather than
-    // quietly clobbered. Each side ingested the other's conflicting
-    // edit, so each should have logged a conflict.
-    let conflicts_a = sync::list_conflicts(a.connection()).expect("list a");
-    let conflicts_b = sync::list_conflicts(b.connection()).expect("list b");
-    assert!(
-        !conflicts_a.is_empty(),
-        "device A should surface the concurrent edit for review"
-    );
-    assert!(
-        !conflicts_b.is_empty(),
-        "device B should surface the concurrent edit for review"
-    );
+    for v in [&a, &b] {
+        assert!(
+            time_block_repo::list(v.connection(), true)
+                .expect("list")
+                .is_empty(),
+            "deleted on both"
+        );
+        let kept: Vec<_> = sync::field_history(
+            v.connection(),
+            brega_core::event::EntityKind::TimeBlock,
+            block.id,
+        )
+        .expect("history")
+        .into_iter()
+        .filter(|h| h.field == "title")
+        .map(|h| h.value)
+        .collect();
+        assert_eq!(
+            kept,
+            vec![rusqlite::types::Value::Text("deep writing".into())],
+            "the edit is kept"
+        );
+    }
+}
 
-    // The conflict is resolvable: marking it resolved clears it from the
-    // review list (what `brega sync resolve <id>` drives).
-    let first = conflicts_a[0].id;
-    assert!(
-        sync::resolve_conflict(a.connection(), first).expect("resolve"),
-        "resolving a known conflict id should report success"
-    );
-    let remaining = sync::list_conflicts(a.connection()).expect("list a again");
+#[test]
+fn undoing_a_habit_day_on_both_devices_converges() {
+    use brega_core::domain::habit::{HabitDirection, NewHabit};
+    use brega_storage::repo::habit_repo;
+
+    let dir = tempfile::tempdir().expect("tmp");
+    let (a, b) = two_devices(dir.path());
+    let habit = habit_repo::insert(
+        a.connection(),
+        &NewHabit {
+            title: "read".into(),
+            identity: None,
+            cue: None,
+            craving: None,
+            response: None,
+            reward: None,
+            direction: HabitDirection::Build,
+            cadence: "\"daily\"".into(),
+            minimum: "\"boolean\"".into(),
+            stack_after: None,
+            stack_delay_s: 0,
+            area_id: None,
+            project_id: None,
+        },
+    )
+    .expect("habit");
+    let now = time::OffsetDateTime::now_utc();
+    let day = now.date();
+    habit_repo::log_day(a.connection(), habit.sid, day, now).expect("log");
+    ship(&a, &b);
+    let sid_b = habit_repo::list(b.connection(), false).expect("list")[0].sid;
+
+    // Offline: A undoes the day; B undoes it and checks it again.
+    habit_repo::undo_day(a.connection(), habit.sid, day, now).expect("undo a");
+    habit_repo::undo_day(b.connection(), sid_b, day, now).expect("undo b");
+    habit_repo::log_day(b.connection(), sid_b, day, now + time::Duration::seconds(1))
+        .expect("log b");
+    sync_round(&a, &b);
+    sync_round(&a, &b);
+
+    let done = |v: &OpenVault, sid| {
+        habit_repo::status(v.connection(), sid, day)
+            .expect("status")
+            .done_today
+    };
+    assert_eq!(done(&a, habit.sid), done(&b, sid_b), "both devices agree");
     assert_eq!(
-        remaining.len(),
-        conflicts_a.len() - 1,
-        "resolving a conflict should remove exactly one from the review list"
+        habit_repo::get_entries(a.connection(), habit.sid)
+            .expect("a")
+            .len(),
+        habit_repo::get_entries(b.connection(), sid_b)
+            .expect("b")
+            .len()
     );
 }
 
