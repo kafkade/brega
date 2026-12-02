@@ -5,6 +5,14 @@ brega is a kafkade app. Its identity follows the
 (Flexoki palette, Space Grotesk and IBM Plex, lowercase names) and adds one
 mark of its own.
 
+It follows the [kafkade app system](https://github.com/kafkade/brand) and shares it with its siblings
+[toku](https://github.com/kafkade/toku/blob/main/brand/brand-guidelines.md),
+[fond](https://github.com/kafkade/fond/blob/main/brand/brand-guidelines.md), and
+[ldgr](https://github.com/kafkade/ldgr/blob/main/brand/brand-guidelines.md): a flat
+mark on the rounded tile and the ember dot as the family signature. Each app owns
+one colour: brega signal yellow `#D0A215`, toku deep teal `#1C6C66`, fond deep olive
+`#536907`, ldgr navy `#163B66`.
+
 Open [preview.html](preview.html) in a browser to see every variation side by
 side.
 
