@@ -1,6 +1,7 @@
 import SwiftUI
 
-/// The Mac sidebar: task views, areas, then Habits, Timer, and Settings.
+/// The Mac sidebar: task views, areas, then Habits, Timer, Weekly Review,
+/// and Settings.
 ///
 /// Drop tasks on Today to plan them for today, or on an area to move them.
 struct SidebarView: View {
@@ -55,6 +56,9 @@ struct SidebarView: View {
             Section {
                 Label(SidebarItem.habits.title, systemImage: SidebarItem.habits.icon).tag(SidebarItem.habits)
                 Label(SidebarItem.timer.title, systemImage: SidebarItem.timer.icon).tag(SidebarItem.timer)
+                Label(SidebarItem.review.title, systemImage: SidebarItem.review.icon)
+                    .tag(SidebarItem.review)
+                    .accessibilityIdentifier("sidebarReview")
             }
 
             Section {

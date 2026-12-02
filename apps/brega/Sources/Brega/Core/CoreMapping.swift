@@ -178,6 +178,30 @@ extension BregaTimeTotals {
     }
 }
 
+extension BregaWeeklyReview {
+    var asModel: WeeklyReview {
+        WeeklyReview(
+            monday: Day(stored: monday) ?? .today(),
+            rows: areas.map {
+                WeeklyReview.Row(
+                    areaId: $0.areaId,
+                    name: $0.name,
+                    isArchived: $0.archived,
+                    budgetMinutes: $0.budgetMinutes,
+                    tracked: TimeInterval($0.trackedSeconds),
+                    plannedMinutes: $0.plannedMinutes,
+                    plannedTasks: $0.plannedTasks,
+                    unestimated: $0.unestimated,
+                    overdue: $0.overdue,
+                    slipped: $0.slipped,
+                    nothingPlanned: $0.zeroPlanned,
+                    highPriorityUnplanned: $0.highPriorityUnplanned
+                )
+            }
+        )
+    }
+}
+
 extension BregaFocusSession {
     var asModel: FocusSessionItem {
         FocusSessionItem(
