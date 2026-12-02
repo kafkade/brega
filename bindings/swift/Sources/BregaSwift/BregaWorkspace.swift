@@ -199,6 +199,38 @@ public final class BregaWorkspace: @unchecked Sendable {
         return (BregaWorkspace(handle: result.workspace, path: path), result.vaultKey)
     }
 
+    /// Read a backup file's vault id and date without unlocking it (not
+    /// authenticated: only for choosing a key and showing the user).
+    public static func backupSummary(path: String) async throws -> BregaBackupSummary {
+        try await performStatic { try BregaFFI.backupSummary(backupPath: path) }
+    }
+
+    /// Restore an encrypted backup as a new vault at `path` with the
+    /// recovery code current when it was made. Refuses if a vault exists.
+    public static func restoreBackup(
+        from backupPath: String,
+        to path: String,
+        recoveryCode: String
+    ) async throws -> (workspace: BregaWorkspace, vaultKey: Data) {
+        let result = try await performStatic {
+            try BregaFFI.restoreBackup(backupPath: backupPath, vaultPath: path, recoveryCode: recoveryCode)
+        }
+        return (BregaWorkspace(handle: result.workspace, path: path), result.vaultKey)
+    }
+
+    /// Restore an encrypted backup with the Vault Key (e.g. from iCloud
+    /// Keychain); as ``restoreBackup(from:to:recoveryCode:)``.
+    public static func restoreBackup(
+        from backupPath: String,
+        to path: String,
+        vaultKey: Data
+    ) async throws -> (workspace: BregaWorkspace, vaultKey: Data) {
+        let result = try await performStatic {
+            try BregaFFI.restoreBackupWithKey(backupPath: backupPath, vaultPath: path, vaultKey: vaultKey)
+        }
+        return (BregaWorkspace(handle: result.workspace, path: path), result.vaultKey)
+    }
+
     /// Start the accepter side of a device-pairing handshake.
     public static func beginPairingAccept() async throws -> BregaPairingAcceptSession {
         let handle = try await performStatic {
@@ -409,6 +441,11 @@ public final class BregaWorkspace: @unchecked Sendable {
     }
 
     // MARK: - Focus sessions
+
+    /// Write an encrypted backup of the whole vault to `path`.
+    public func createBackup(to path: String) async throws -> BregaBackupWritten {
+        try await perform { try $0.createBackup(backupPath: path) }
+    }
 
     /// Set the device's UTC offset, the local day for focus habit credit.
     /// Call on unlock and whenever the app becomes active.

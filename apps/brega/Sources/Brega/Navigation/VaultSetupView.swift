@@ -55,14 +55,20 @@ struct VaultSetupView: View {
     }
 }
 
-/// First launch: create a vault or recover one.
+/// First launch: create a vault, recover one, or restore a backup.
 private struct WelcomeActions: View {
     @Environment(AppState.self) private var appState
     @State private var showRecover = false
+    @State private var picking = false
+    @State private var candidate: AppState.BackupCandidate?
 
     var body: some View {
         VStack(spacing: BregaTheme.Spacing.md) {
-            if showRecover {
+            if let candidate {
+                RestoreBackupForm(candidate: candidate)
+                Button("Back") { self.candidate = nil }
+                    .font(.callout)
+            } else if showRecover {
                 RecoverForm(intro: "Enter the recovery code of the vault you want to open.")
                 Button("Back") { showRecover = false }
                     .font(.callout)
@@ -83,7 +89,78 @@ private struct WelcomeActions: View {
                 Button("I have a recovery code") { showRecover = true }
                     .font(.callout)
                     .accessibilityIdentifier("showRecover")
+                Button("Restore from a backup") { picking = true }
+                    .font(.callout)
+                    .accessibilityIdentifier("restoreBackup")
             }
+        }
+        .fileImporter(isPresented: $picking, allowedContentTypes: [.bregaBackup, .data]) { result in
+            guard case .success(let url) = result else { return }
+            Task { candidate = await appState.inspectBackup(at: url) }
+        }
+    }
+}
+
+/// Restore a picked backup: with this device's iCloud Keychain key when it
+/// has that vault's, or with the backup's recovery code.
+private struct RestoreBackupForm: View {
+    @Environment(AppState.self) private var appState
+    let candidate: AppState.BackupCandidate
+    @State private var code = ""
+
+    var body: some View {
+        VStack(spacing: BregaTheme.Spacing.md) {
+            Text(title)
+                .font(.callout)
+                .multilineTextAlignment(.center)
+                .accessibilityIdentifier("backupPicked")
+            if candidate.hasSyncedKey {
+                Button {
+                    Task { await appState.restoreBackup(candidate, code: nil) }
+                } label: {
+                    BusyLabel(title: "Restore", busy: appState.isBusy)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+                .disabled(appState.isBusy)
+                .accessibilityIdentifier("restoreWithKey")
+                Text("Uses the vault key from your iCloud Keychain. Or enter the recovery code:")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+            } else {
+                Text("Enter the recovery code you had when this backup was made.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+            }
+            TextField("XXXXX-XXXXX-XXXXX-XXXXX-XXXXXX", text: $code)
+                .textFieldStyle(.roundedBorder)
+                .font(.body.monospaced())
+                .autocorrectionDisabled()
+                .platformTextInputAutocapitalizationCharacters()
+                .accessibilityIdentifier("restoreCodeInput")
+                .onSubmit(submit)
+            Button(action: submit) {
+                BusyLabel(title: "Restore with code", busy: appState.isBusy && !code.isEmpty)
+            }
+            .buttonStyle(.bordered)
+            .disabled(RecoveryCodeConfirmation.normalize(code).count != 26 || appState.isBusy)
+            .accessibilityIdentifier("restoreWithCode")
+        }
+    }
+
+    private var title: String {
+        guard let date = candidate.createdAt else { return "Restore this backup?" }
+        return "Backup from \(date.formatted(date: .abbreviated, time: .shortened))"
+    }
+
+    private func submit() {
+        guard RecoveryCodeConfirmation.normalize(code).count == 26 else { return }
+        let typed = code
+        Task {
+            await appState.restoreBackup(candidate, code: typed)
+            code = ""
         }
     }
 }

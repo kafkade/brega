@@ -376,6 +376,118 @@ final class AppState {
         }
     }
 
+    // MARK: - Backup (R-09)
+
+    /// When this device last saved a backup of the vault.
+    var lastBackupDate: Date? {
+        vaultId.flatMap { defaults.object(forKey: "lastBackup:\($0)") as? Date }
+    }
+
+    /// Write an encrypted backup to a temporary file for the user to save
+    /// (e.g. to Files). Returns its URL; call ``backupSaved(_:)`` after.
+    func makeBackup() async -> URL? {
+        guard let session = workspace else { return nil }
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent(Self.backupFileName(for: Date()))
+        do {
+            _ = try await session.createBackup(to: url.path)
+            return url
+        } catch {
+            errorMessage = Self.describe(error)
+            return nil
+        }
+    }
+
+    /// The backup at `url` was saved (or not); remove the temporary file.
+    func backupSaved(_ url: URL, saved: Bool) {
+        try? FileManager.default.removeItem(at: url)
+        if saved, let id = vaultId {
+            defaults.set(Date(), forKey: "lastBackup:\(id)")
+        }
+    }
+
+    /// `brega-2026-12-01.bregabak`
+    static func backupFileName(for date: Date) -> String {
+        "brega-\(Day(date).description).bregabak"
+    }
+
+    /// A backup file the user picked, ready to restore.
+    struct BackupCandidate: Equatable {
+        /// A private copy of the picked file.
+        let url: URL
+        let createdAt: Date?
+        let vaultId: String
+        /// This device has that vault's key from iCloud Keychain: no code
+        /// needed.
+        let hasSyncedKey: Bool
+    }
+
+    /// Copy a picked backup (from Files) and read what it is.
+    func inspectBackup(at picked: URL) async -> BackupCandidate? {
+        errorMessage = nil
+        do {
+            let scoped = picked.startAccessingSecurityScopedResource()
+            defer { if scoped { picked.stopAccessingSecurityScopedResource() } }
+            let copy = FileManager.default.temporaryDirectory
+                .appendingPathComponent("restore-\(UUID().uuidString).bregabak")
+            try FileManager.default.copyItem(at: picked, to: copy)
+            let summary = try await BregaWorkspace.backupSummary(path: copy.path)
+            return BackupCandidate(
+                url: copy,
+                createdAt: BregaDate.parse(summary.createdAt),
+                vaultId: summary.vaultId,
+                hasSyncedKey: keyStore.hasSyncedKey(vaultId: summary.vaultId)
+            )
+        } catch {
+            errorMessage = "That file isn't a brega backup."
+            return nil
+        }
+    }
+
+    /// Restore `candidate` as this device's vault, with the recovery code
+    /// that was current when it was made, or (when `code` is `nil`) the key
+    /// from iCloud Keychain after a device-owner check. Only when there is
+    /// no vault here yet.
+    func restoreBackup(_ candidate: BackupCandidate, code: String?) async {
+        guard phase == .welcome, !isBusy else { return }
+        isBusy = true
+        errorMessage = nil
+        defer { isBusy = false }
+        do {
+            let restored: (workspace: BregaWorkspace, vaultKey: Data)
+            if let code {
+                restored = try await BregaWorkspace.restoreBackup(
+                    from: candidate.url.path, to: vaultPath, recoveryCode: code
+                )
+            } else {
+                try await presence.authenticate(reason: "Restore your brega vault")
+                let key = try keyStore.loadSyncedKey(vaultId: candidate.vaultId)
+                restored = try await BregaWorkspace.restoreBackup(
+                    from: candidate.url.path, to: vaultPath, vaultKey: key
+                )
+            }
+            try? FileManager.default.removeItem(at: candidate.url)
+            let id = try await BregaWorkspace.vaultInfo(path: vaultPath).vaultId
+            vaultId = id
+            storeKey(restored.vaultKey, vaultId: id)
+            await afterOpen(restored.workspace)
+        } catch VaultKeyError.cancelled {
+            // Stay on the restore screen.
+        } catch BregaError.InvalidCredentials {
+            errorMessage = code == nil
+                ? "The key in iCloud Keychain doesn't open this backup. Enter its recovery code."
+                : "That recovery code doesn't open this backup. Use the code you had when it was made."
+        } catch BregaError.InvalidInput {
+            errorMessage = "Recovery codes have 26 letters and digits."
+        } catch BregaError.InvalidState(let message) {
+            errorMessage = message.contains("damaged")
+                ? "The backup is damaged and can't be restored."
+                : "A vault already exists on this device."
+        } catch {
+            errorMessage = Self.describe(error)
+        }
+    }
+
     // MARK: - Lock
 
     func lock() {

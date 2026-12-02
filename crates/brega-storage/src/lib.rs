@@ -19,7 +19,7 @@ pub mod sync;
 pub mod undo;
 pub mod vault;
 
-pub use backup::{BackupInfo, RestoreMode, RestoreOutcome};
+pub use backup::{BackupInfo, BackupSummary, RestoreMode, RestoreOutcome};
 pub use error::Error;
 pub use event_log::EventLog;
 pub use vault::{LocalDevice, OpenVault, VaultStatus, init, init_from_header, open, status};

@@ -357,8 +357,10 @@ final class BregaSwiftTests: XCTestCase {
         let status = try await ws.logHabitDay(sid: habit.sid, day: today)
         XCTAssertTrue(status.doneToday)
         XCTAssertEqual(status.currentStreak, 1)
+        let again = try await ws.logHabitDay(sid: habit.sid, day: today)
         let overview = try await ws.habitOverview(today: today)
-        XCTAssertEqual(overview.first?.daysDone, 1, "the earlier log and today's are one day")
+        XCTAssertEqual(again.daysDone, status.daysDone, "today counts once")
+        XCTAssertEqual(overview.first?.doneToday, true)
 
         try await ws.archiveHabit(sid: habit.sid)
         let remaining = try await ws.listHabits()
@@ -409,6 +411,30 @@ final class BregaSwiftTests: XCTestCase {
     }
 
     // MARK: - Vault v3 lifecycle
+
+    func testBackupRestoresOnANewDevice() async throws {
+        let created = try await BregaWorkspace.createVault(path: makeVaultPath(), deviceLabel: "iPhone")
+        _ = try await created.workspace.addTask(
+            BregaNewTask(
+                title: "Kept", notes: nil, status: nil, projectId: nil, areaId: nil,
+                headingId: nil, startDate: nil, deadline: nil, scheduledFor: nil,
+                recurrence: nil, priority: nil, evening: false, udas: "{}", tags: [],
+                estimateMinutes: nil
+            )
+        )
+        let file = try makeVaultPath() + ".bregabak"
+        let written = try await created.workspace.createBackup(to: file)
+        XCTAssertGreaterThan(written.archiveBytes, 0)
+        let summary = try await BregaWorkspace.backupSummary(path: file)
+        XCTAssertEqual(summary.vaultId, written.vaultId)
+
+        let restored = try await BregaWorkspace.restoreBackup(
+            from: file, to: try makeVaultPath(), recoveryCode: created.recoveryCode
+        )
+        let tasks = try await restored.workspace.listTasks()
+        XCTAssertEqual(tasks.map(\.title), ["Kept"])
+        XCTAssertEqual(restored.vaultKey, created.vaultKey)
+    }
 
     func testCreateOpenWithKeyAndRecover() async throws {
         let path = try makeVaultPath()

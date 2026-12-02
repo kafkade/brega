@@ -25,6 +25,7 @@
 //! non-blocking vault operations.
 
 mod account;
+mod backup;
 mod convert;
 mod error;
 mod lifecycle;
@@ -36,6 +37,9 @@ mod workspace;
 pub use account::{
     AccountLogin, BregaSessionMaterial, BregaSetupCode, BregaSignupBundle, account_login_start,
     account_signup_bundle, emergency_kit_text, parse_setup_code,
+};
+pub use backup::{
+    BregaBackupSummary, BregaBackupWritten, backup_summary, restore_backup, restore_backup_with_key,
 };
 pub use error::BregaError;
 pub use lifecycle::{
@@ -760,6 +764,101 @@ mod tests {
             }),
             Err(BregaError::InvalidInput { .. })
         ));
+    }
+
+    #[test]
+    fn backups_restore_on_a_new_device_with_the_code_or_the_key() {
+        let dir = tempdir().expect("tempdir");
+        let path = |name: &str| dir.path().join(name).to_string_lossy().to_string();
+        let created = create_vault(path("a.bregavault"), Some("iPhone".into())).expect("create");
+        let ws = &created.workspace;
+        ws.add_task(task_input("kept")).expect("task");
+        let written = ws.create_backup(path("b.bregabak")).expect("backup");
+        assert_eq!(
+            written.vault_id,
+            vault_info(path("a.bregavault")).expect("info").vault_id
+        );
+        ws.add_task(task_input("after the backup")).expect("task");
+
+        let summary = backup_summary(path("b.bregabak")).expect("summary");
+        assert_eq!(summary.vault_id, written.vault_id);
+
+        // A new device: restore with the recovery code.
+        let restored = restore_backup(
+            path("b.bregabak"),
+            path("new.bregavault"),
+            created.recovery_code.clone(),
+        )
+        .expect("restore");
+        let titles: Vec<String> = restored
+            .workspace
+            .list_tasks()
+            .expect("tasks")
+            .into_iter()
+            .map(|t| t.title)
+            .collect();
+        assert_eq!(titles, vec!["kept".to_owned()]);
+        assert_eq!(restored.vault_key, created.vault_key);
+        assert_ne!(
+            restored
+                .workspace
+                .sync_device_info()
+                .expect("device")
+                .device_id,
+            ws.sync_device_info().expect("device").device_id,
+            "a fresh device identity"
+        );
+        restored.workspace.lock().expect("lock");
+
+        // Or with the key from iCloud Keychain.
+        let by_key = restore_backup_with_key(
+            path("b.bregabak"),
+            path("other.bregavault"),
+            created.vault_key.clone(),
+        )
+        .expect("restore with key");
+        assert_eq!(by_key.workspace.list_tasks().expect("tasks").len(), 1);
+        by_key.workspace.lock().expect("lock");
+
+        // A wrong code, a damaged file, or another vault's backup: refused.
+        let other = create_vault(path("x.bregavault"), None).expect("other");
+        assert!(matches!(
+            restore_backup(
+                path("b.bregabak"),
+                path("w.bregavault"),
+                other.recovery_code
+            ),
+            Err(BregaError::InvalidCredentials)
+        ));
+        let mut bytes = std::fs::read(path("b.bregabak")).expect("read");
+        let last = bytes.len() - 1;
+        bytes[last] ^= 1;
+        std::fs::write(path("t.bregabak"), &bytes).expect("write");
+        assert!(
+            restore_backup(
+                path("t.bregabak"),
+                path("t.bregavault"),
+                created.recovery_code.clone()
+            )
+            .is_err()
+        );
+        assert!(matches!(
+            backup_summary(path("x.bregavault")),
+            Err(BregaError::InvalidCredentials | BregaError::StorageError { .. })
+        ));
+        // Never over an existing vault: it could hold newer data.
+        ws.lock().expect("lock");
+        assert!(matches!(
+            restore_backup(
+                path("b.bregabak"),
+                path("a.bregavault"),
+                created.recovery_code.clone()
+            ),
+            Err(BregaError::InvalidState { .. })
+        ));
+        let kept =
+            open_vault_with_key(path("a.bregavault"), created.vault_key.clone()).expect("open");
+        assert_eq!(kept.list_tasks().expect("tasks").len(), 2, "untouched");
     }
 
     #[test]
