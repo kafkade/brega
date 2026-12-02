@@ -126,10 +126,11 @@ struct AreasView: View {
     var body: some View {
         List {
             Section {
-                ForEach([SidebarItem.upcoming, .logbook], id: \.self) { item in
+                ForEach([SidebarItem.upcoming, .logbook, .review], id: \.self) { item in
                     NavigationLink(value: item) {
                         Label(item.title, systemImage: item.icon)
                     }
+                    .accessibilityIdentifier("list-\(item.title)")
                 }
             }
             Section("Areas") {

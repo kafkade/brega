@@ -148,6 +148,7 @@ private struct MacLayout: View {
         switch appState.selectedSidebarItem {
         case .habits: HabitsView()
         case .timer: TimerView()
+        case .review: WeeklyReviewView()
         case .settings: SettingsView()
         default:
             if let filter = appState.selectedSidebarItem.taskFilter {
@@ -188,7 +189,9 @@ private struct PhoneLayout: View {
                     root(for: tab)
                         .navigationDestination(for: String.self) { TaskDetailView(taskId: $0) }
                         .navigationDestination(for: SidebarItem.self) { item in
-                            if let filter = item.taskFilter {
+                            if item == .review {
+                                WeeklyReviewView()
+                            } else if let filter = item.taskFilter {
                                 TaskListView(filter: filter, selectedTaskId: .constant(nil))
                                     .toolbar { newTaskToolbar(filter) }
                             }

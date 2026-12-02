@@ -211,6 +211,15 @@ actor BregaCoreClient: CoreClient {
         return TimeInterval(try await workspace.taskTrackedSeconds(taskSid: sid))
     }
 
+    // MARK: - Weekly Review
+
+    func weeklyReview(containing date: Date, calendar: Calendar) async throws -> WeeklyReview {
+        guard let week = BregaReviewWeek.containing(date, calendar: calendar) else {
+            throw ClientError.noTimeWindow
+        }
+        return try await workspace.weeklyReview(week).asModel
+    }
+
     // MARK: - Focus
 
     func startFocus(taskId: String?, cycles: UInt32) async throws -> FocusSessionItem {

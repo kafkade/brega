@@ -84,6 +84,8 @@ private struct RootSceneView: View {
             appState.selectedSidebarItem = .logbook
         case "habits":
             appState.selectedSidebarItem = .habits
+        case "review":
+            appState.selectedSidebarItem = .review
         case "timer":
             appState.selectedSidebarItem = .timer
         case "task":

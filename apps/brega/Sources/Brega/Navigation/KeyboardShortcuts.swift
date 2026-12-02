@@ -44,6 +44,11 @@ struct BregaCommands: Commands {
                 sidebarItem?.wrappedValue = .timer
             }
             .keyboardShortcut("6", modifiers: .command)
+
+            Button("Weekly Review") {
+                sidebarItem?.wrappedValue = .review
+            }
+            .keyboardShortcut("7", modifiers: .command)
         }
 
         // Task actions

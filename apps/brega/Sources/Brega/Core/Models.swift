@@ -159,6 +159,55 @@ struct TimeTotals: Equatable, Sendable {
     static let empty = TimeTotals(total: 0, tasks: [], areas: [])
 }
 
+// MARK: - Weekly Review
+
+/// The Weekly Review for one ISO week, computed by the core (R-12).
+struct WeeklyReview: Equatable, Sendable {
+    /// One area's week. Archived areas appear only with activity; the "No
+    /// area" row (`areaId == nil`) last, only with activity.
+    struct Row: Identifiable, Equatable, Sendable {
+        let areaId: String?
+        let name: String?
+        let isArchived: Bool
+        /// Weekly budget, minutes; `nil` means no budget.
+        let budgetMinutes: UInt32?
+        /// Time tracked this week (timers and focus).
+        let tracked: TimeInterval
+        /// Sum of estimates of open tasks planned this week, minutes.
+        let plannedMinutes: UInt64
+        /// Open tasks planned this week.
+        let plannedTasks: UInt32
+        /// Open tasks planned this week without an estimate.
+        let unestimated: UInt32
+        /// Open tasks past their due date.
+        let overdue: UInt32
+        /// Open tasks moved to a later day at least twice.
+        let slipped: UInt32
+        /// No open task planned this week.
+        let nothingPlanned: Bool
+        /// Open high-priority tasks without a planned day.
+        let highPriorityUnplanned: UInt32
+
+        var id: String { areaId ?? "" }
+
+        /// Tracked time as a share of the budget (1 = on budget).
+        var trackedShare: Double? {
+            guard let budget = budgetMinutes, budget > 0 else { return nil }
+            return tracked / (Double(budget) * 60)
+        }
+
+        /// Planned estimates as a share of the budget.
+        var plannedShare: Double? {
+            guard let budget = budgetMinutes, budget > 0 else { return nil }
+            return Double(plannedMinutes) / Double(budget)
+        }
+    }
+
+    /// Monday of the week.
+    let monday: Day
+    let rows: [Row]
+}
+
 // MARK: - Focus Session
 
 struct FocusSessionItem: Identifiable, Hashable, Sendable {

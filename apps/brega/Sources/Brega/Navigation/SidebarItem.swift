@@ -15,6 +15,7 @@ enum SidebarItem: Hashable, Sendable {
     // Other sections
     case habits
     case timer
+    case review
     case settings
 
     /// The task list this item shows, if any.
@@ -25,7 +26,7 @@ enum SidebarItem: Hashable, Sendable {
         case .upcoming: .upcoming
         case .logbook: .logbook
         case .area(let id): .area(id: id)
-        case .habits, .timer, .settings: nil
+        case .habits, .timer, .review, .settings: nil
         }
     }
 
@@ -38,6 +39,7 @@ enum SidebarItem: Hashable, Sendable {
         case .area: "Area"
         case .habits: "Habits"
         case .timer: "Timer"
+        case .review: "Weekly Review"
         case .settings: "Settings"
         }
     }
@@ -51,6 +53,7 @@ enum SidebarItem: Hashable, Sendable {
         case .area: "square.stack"
         case .habits: "flame.fill"
         case .timer: "timer"
+        case .review: "chart.bar.doc.horizontal"
         case .settings: "gear"
         }
     }

@@ -31,6 +31,7 @@ struct LockedCoreClient: CoreClient {
     func timeTotals(_ period: TimePeriod, containing date: Date, calendar: Calendar) async throws -> TimeTotals { throw CoreClientError.vaultLocked }
     func trackedTime(taskId: String) async throws -> TimeInterval { throw CoreClientError.vaultLocked }
 
+    func weeklyReview(containing date: Date, calendar: Calendar) async throws -> WeeklyReview { throw CoreClientError.vaultLocked }
     func startFocus(taskId: String?, cycles: UInt32) async throws -> FocusSessionItem { throw CoreClientError.vaultLocked }
     func focusStatus() async throws -> FocusSessionItem? { throw CoreClientError.vaultLocked }
     func completeFocusCycle(sid: UInt32) async throws -> FocusSessionItem { throw CoreClientError.vaultLocked }

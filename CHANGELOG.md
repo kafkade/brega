@@ -69,6 +69,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   its history is kept. A day counts once however it was logged (by hand,
   by focus, or on another device), and it is the local day you logged it on,
   so streaks stay right across midnight, daylight saving time, and travel.
+- **Weekly Review in the app** (#240, R-12): from Lists on iPhone or the
+  sidebar on the Mac (⌘7), see each area's week: time tracked and time
+  planned from estimates against its weekly budget, plus tasks overdue,
+  slipped (moved later twice), without an estimate, and high priority with no
+  planned day, and areas with nothing planned. Work outside any area shows in
+  a "No area" row.
 
 ### Changed
 

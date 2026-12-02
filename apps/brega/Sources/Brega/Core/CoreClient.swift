@@ -46,6 +46,11 @@ protocol CoreClient: Sendable {
     /// All time tracked on a task, a running timer counting up to now.
     func trackedTime(taskId: String) async throws -> TimeInterval
 
+    // MARK: Weekly Review
+    /// The Weekly Review for the ISO week containing `date`, in `calendar`'s
+    /// time zone (R-12). Running timers count up to `date`.
+    func weeklyReview(containing date: Date, calendar: Calendar) async throws -> WeeklyReview
+
     // MARK: Focus
     /// Start a focus session, stopping any running timer or focus session.
     func startFocus(taskId: String?, cycles: UInt32) async throws -> FocusSessionItem
@@ -81,6 +86,11 @@ protocol CoreClient: Sendable {
 }
 
 extension CoreClient {
+    /// This week's review, in the device's time zone.
+    func weeklyReview() async throws -> WeeklyReview {
+        try await weeklyReview(containing: Date(), calendar: .current)
+    }
+
     /// Tracked time in the current `period`, in the device's time zone.
     func timeTotals(_ period: TimePeriod) async throws -> TimeTotals {
         try await timeTotals(period, containing: Date(), calendar: .current)
