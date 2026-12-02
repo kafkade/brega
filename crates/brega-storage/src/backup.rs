@@ -264,6 +264,42 @@ pub fn create(vault: &OpenVault, out_path: &Path) -> Result<BackupInfo, Error> {
     })
 }
 
+// ── Inspect ──────────────────────────────────────────────────────────
+
+/// What a backup says about itself, read without unlocking it.
+///
+/// **Unauthenticated**: use it to choose which key to try or to show the
+/// user what they picked; [`restore_with`] authenticates everything.
+#[derive(Clone, Debug)]
+pub struct BackupSummary {
+    /// Vault the backup claims to be of.
+    pub vault_id: Uuid,
+    /// When it claims to have been made (RFC 3339).
+    pub created_at: String,
+    /// Number of events it claims to hold.
+    pub event_count: u64,
+}
+
+/// Read a backup's summary without unlocking it (see [`BackupSummary`]).
+///
+/// # Errors
+/// [`Error::Io`] if the file can't be read and
+/// [`Error::InvalidVaultOrCredentials`] if it isn't a brega backup.
+pub fn inspect(backup_path: &Path) -> Result<BackupSummary, Error> {
+    let raw = std::fs::read(backup_path)?;
+    let (manifest_bytes, _) = unframe(&raw)?;
+    let manifest: BackupManifest =
+        serde_json::from_slice(manifest_bytes).map_err(|_| Error::InvalidVaultOrCredentials)?;
+    if manifest.format_tag != FORMAT_TAG || manifest.format_version != BACKUP_FORMAT_VERSION {
+        return Err(Error::InvalidVaultOrCredentials);
+    }
+    Ok(BackupSummary {
+        vault_id: Uuid::from_bytes(as_array::<16>(&manifest.vault_id)?),
+        created_at: manifest.created_at,
+        event_count: manifest.high_water.event_count,
+    })
+}
+
 // ── Restore ──────────────────────────────────────────────────────────
 
 /// Restore a backup archive to `target_path` with password + Secret Key.

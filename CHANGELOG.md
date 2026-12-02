@@ -75,6 +75,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   slipped (moved later twice), without an estimate, and high priority with no
   planned day, and areas with nothing planned. Work outside any area shows in
   a "No area" row.
+- **Encrypted backup and restore in the app** (#243, R-08, R-09): Settings ›
+  Back Up Now saves an encrypted copy of the whole vault to a file you choose
+  (Files, iCloud Drive). On a new device, "Restore from a backup" opens it
+  with the recovery code you had when it was made, or with no code when the
+  device already has the vault key from iCloud Keychain. Restoring never
+  replaces an existing vault, and a wrong code or a damaged file is refused.
 
 ### Changed
 

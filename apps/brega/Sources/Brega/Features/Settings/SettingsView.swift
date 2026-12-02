@@ -4,6 +4,8 @@ import SwiftUI
 struct SettingsView: View {
     @Environment(AppState.self) private var appState
     @State private var confirmReset = false
+    @State private var backup: (url: URL, file: BackupFile)?
+    @State private var backingUp = false
 
     var body: some View {
         List {
@@ -48,6 +50,36 @@ struct SettingsView: View {
                 Text("Your current recovery code will stop working. You'll be shown a new one to save.")
             }
 
+            Section {
+                Button {
+                    makeBackup()
+                } label: {
+                    if backingUp {
+                        ProgressView()
+                    } else {
+                        Label("Back Up Now…", systemImage: "externaldrive.badge.plus")
+                    }
+                }
+                .disabled(backingUp || appState.isBusy)
+                .accessibilityIdentifier("backUpNow")
+                LabeledContent(
+                    "Last backup",
+                    value: appState.lastBackupDate?.formatted(date: .abbreviated, time: .shortened) ?? "Never on this device"
+                )
+            } header: {
+                Text("Backup")
+            } footer: {
+                Text("Saves an encrypted copy of everything to a file you choose, like in Files or iCloud Drive. Restore it on any device with your recovery code. If you replace your recovery code later, keep the old one for older backups.")
+            }
+            .fileExporter(
+                isPresented: Binding(get: { backup != nil }, set: { if !$0 { finishBackup(saved: false) } }),
+                document: backup?.file,
+                contentType: .bregaBackup,
+                defaultFilename: AppState.backupFileName(for: Date())
+            ) { result in
+                finishBackup(saved: (try? result.get()) != nil)
+            }
+
             Section("About") {
                 LabeledContent("Version", value: Self.version)
                 Link(destination: URL(string: "https://github.com/kafkade/brega")!) {
@@ -59,6 +91,25 @@ struct SettingsView: View {
             }
         }
         .navigationTitle("Settings")
+    }
+
+    private func makeBackup() {
+        backingUp = true
+        Task {
+            defer { backingUp = false }
+            guard let url = await appState.makeBackup() else { return }
+            do {
+                backup = (url, try BackupFile(url: url))
+            } catch {
+                appState.backupSaved(url, saved: false)
+            }
+        }
+    }
+
+    private func finishBackup(saved: Bool) {
+        guard let url = backup?.url else { return }
+        backup = nil
+        appState.backupSaved(url, saved: saved)
     }
 
     private static var version: String {
