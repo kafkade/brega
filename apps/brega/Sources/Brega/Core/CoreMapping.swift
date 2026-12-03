@@ -25,8 +25,70 @@ enum BregaDate {
     }()
 
     /// Parse an RFC 3339 timestamp emitted by the core.
+    ///
+    /// The core's form (`YYYY-MM-DDTHH:MM:SS[.fraction](Z|±HH:MM)`) is read
+    /// directly: `ISO8601DateFormatter` costs ~45 µs a call, too slow for
+    /// lists of thousands of tasks (N-07). Anything else falls back to it.
     static func parse(_ string: String) -> Date? {
-        withFraction.date(from: string) ?? plain.date(from: string)
+        fastParse(string) ?? withFraction.date(from: string) ?? plain.date(from: string)
+    }
+
+    /// RFC 3339 by hand; `nil` when `string` isn't in the expected form.
+    static func fastParse(_ string: String) -> Date? {
+        var string = string
+        return string.withUTF8 { parse(bytes: $0) }
+    }
+
+    private static func parse(bytes: UnsafeBufferPointer<UInt8>) -> Date? {
+        let n = bytes.count
+        func digits(_ at: Int, _ count: Int) -> Int? {
+            guard at + count <= n else { return nil }
+            var value = 0
+            for i in at..<(at + count) {
+                let b = bytes[i]
+                guard b >= 48, b <= 57 else { return nil }
+                value = value * 10 + Int(b - 48)
+            }
+            return value
+        }
+        func byte(_ at: Int, _ expected: UInt8) -> Bool { at < n && bytes[at] == expected }
+        let dash: UInt8 = 45, colon: UInt8 = 58, dot: UInt8 = 46, plus: UInt8 = 43
+        guard let year = digits(0, 4), byte(4, dash), let month = digits(5, 2), byte(7, dash),
+              let day = digits(8, 2), byte(10, 84) || byte(10, 116),
+              let hour = digits(11, 2), byte(13, colon), let minute = digits(14, 2), byte(16, colon),
+              let second = digits(17, 2),
+              Day.isValid(year: year, month: month, day: day),
+              hour < 24, minute < 60, second < 61
+        else { return nil }
+        var i = 19
+        var fraction = 0.0
+        if byte(i, dot) {
+            i += 1
+            var scale = 0.1
+            let start = i
+            while i < n, bytes[i] >= 48, bytes[i] <= 57 {
+                fraction += Double(bytes[i] - 48) * scale
+                scale /= 10
+                i += 1
+            }
+            guard i > start else { return nil }
+        }
+        var offset = 0
+        if byte(i, 90) || byte(i, 122) {
+            i += 1
+        } else if byte(i, plus) || byte(i, dash) {
+            guard let oh = digits(i + 1, 2), byte(i + 3, colon), let om = digits(i + 4, 2),
+                  oh < 24, om < 60
+            else { return nil }
+            offset = (oh * 3600 + om * 60) * (byte(i, dash) ? -1 : 1)
+            i += 6
+        } else {
+            return nil
+        }
+        guard i == n else { return nil }
+        let days = Day.daysFromEpoch(year: year, month: month, day: day)
+        let seconds = days * 86_400 + hour * 3600 + minute * 60 + min(second, 59) - offset
+        return Date(timeIntervalSince1970: Double(seconds) + fraction)
     }
 
     /// Parse an optional timestamp.

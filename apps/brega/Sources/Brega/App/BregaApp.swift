@@ -51,6 +51,7 @@ private struct RootSceneView: View {
             }
         }
         .environment(appState)
+        .tint(BregaTheme.Colors.accent)
         .onOpenURL { url in
             handleDeepLink(url)
         }

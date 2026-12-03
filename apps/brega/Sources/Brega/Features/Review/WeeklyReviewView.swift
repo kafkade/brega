@@ -68,18 +68,16 @@ private struct ReviewRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: BregaTheme.Spacing.sm) {
-            HStack {
-                Text(title).font(.headline)
-                if row.isArchived {
-                    Text("Archived")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+            ViewThatFits(in: .horizontal) {
+                HStack {
+                    heading
+                    Spacer()
+                    budget
                 }
-                Spacer()
-                Text(row.budgetMinutes.map { "\(DurationText.format($0)) budget" } ?? "No budget")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .monospacedDigit()
+                VStack(alignment: .leading, spacing: BregaTheme.Spacing.xxs) {
+                    heading
+                    budget
+                }
             }
 
             measure(label: "Tracked", value: TimeText.total(row.tracked), share: row.trackedShare)
@@ -87,15 +85,30 @@ private struct ReviewRow: View {
 
             let signals = self.signals
             if !signals.isEmpty {
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: BregaTheme.Spacing.sm) { signalLabels(signals) }
-                    VStack(alignment: .leading, spacing: BregaTheme.Spacing.xxs) { signalLabels(signals) }
-                }
+                VStack(alignment: .leading, spacing: BregaTheme.Spacing.xxs) { signalLabels(signals) }
             }
         }
         .padding(.vertical, BregaTheme.Spacing.xxs)
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("review-\(title)")
+    }
+
+    private var heading: some View {
+        HStack {
+            Text(title).font(.headline)
+            if row.isArchived {
+                Text("Archived")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private var budget: some View {
+        Text(row.budgetMinutes.map { "\(DurationText.format($0)) budget" } ?? "No budget")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .monospacedDigit()
     }
 
     private var plannedText: String {
@@ -107,15 +120,17 @@ private struct ReviewRow: View {
     /// A figure, with a bar against the budget when there is one.
     private func measure(label: String, value: String, share: Double?) -> some View {
         VStack(alignment: .leading, spacing: BregaTheme.Spacing.xxs) {
-            HStack {
-                Text(label).foregroundStyle(.secondary)
-                Spacer()
-                Text(value).monospacedDigit()
-                if let share {
-                    Text(share.formatted(.percent.precision(.fractionLength(0))))
-                        .font(.caption)
-                        .foregroundStyle(share > 1 ? BregaTheme.Colors.destructive : .secondary)
-                        .monospacedDigit()
+            // Label and value side by side, or stacked at large text sizes
+            // so neither breaks mid-word.
+            ViewThatFits(in: .horizontal) {
+                HStack {
+                    Text(label).foregroundStyle(.secondary)
+                    Spacer()
+                    figures(value: value, share: share)
+                }
+                VStack(alignment: .leading, spacing: BregaTheme.Spacing.xxs) {
+                    Text(label).foregroundStyle(.secondary)
+                    figures(value: value, share: share)
                 }
             }
             .font(.subheadline)
@@ -123,6 +138,18 @@ private struct ReviewRow: View {
                 ProgressView(value: min(share, 1))
                     .tint(share > 1 ? BregaTheme.Colors.destructive : BregaTheme.Colors.accent)
                     .accessibilityHidden(true)
+            }
+        }
+    }
+
+    private func figures(value: String, share: Double?) -> some View {
+        HStack {
+            Text(value).monospacedDigit()
+            if let share {
+                Text(share.formatted(.percent.precision(.fractionLength(0))))
+                    .font(.caption)
+                    .foregroundStyle(share > 1 ? BregaTheme.Colors.destructive : .secondary)
+                    .monospacedDigit()
             }
         }
     }
@@ -146,6 +173,7 @@ private struct ReviewRow: View {
             Label(signal.text, systemImage: signal.icon)
                 .font(.caption)
                 .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 }

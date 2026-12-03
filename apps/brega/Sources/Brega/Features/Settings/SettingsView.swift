@@ -16,6 +16,7 @@ struct SettingsView: View {
                 Button("Lock Vault", role: .destructive) {
                     appState.lock()
                 }
+                .foregroundStyle(BregaTheme.Colors.destructive)
                 .disabled(appState.isBusy)
             }
 

@@ -10,12 +10,29 @@ struct Day: Hashable, Comparable, Sendable, CustomStringConvertible {
     let day: Int
 
     init?(year: Int, month: Int, day: Int) {
-        var c = DateComponents()
-        c.year = year; c.month = month; c.day = day
-        guard Day.gregorian.date(from: c).map({ Day.gregorian.dateComponents([.year, .month, .day], from: $0) })
-            .map({ $0.year == year && $0.month == month && $0.day == day }) == true
-        else { return nil }
+        guard Day.isValid(year: year, month: month, day: day) else { return nil }
         self.year = year; self.month = month; self.day = day
+    }
+
+    /// Whether the Gregorian date exists (by arithmetic: lists parse
+    /// thousands of days, and a `Calendar` round-trip is slow).
+    static func isValid(year: Int, month: Int, day: Int) -> Bool {
+        guard (1...9999).contains(year), (1...12).contains(month), day >= 1 else { return false }
+        let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+        let lengths = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+        return day <= lengths[month - 1]
+    }
+
+    /// Days from 1970-01-01 to this Gregorian date (negative before).
+    static func daysFromEpoch(year: Int, month: Int, day: Int) -> Int {
+        // Howard Hinnant's days_from_civil.
+        let y = month <= 2 ? year - 1 : year
+        let era = (y >= 0 ? y : y - 399) / 400
+        let yoe = y - era * 400
+        let mp = (month + 9) % 12
+        let doy = (153 * mp + 2) / 5 + day - 1
+        let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+        return era * 146_097 + doe - 719_468
     }
 
     /// The local calendar day of `date`.
@@ -26,14 +43,22 @@ struct Day: Hashable, Comparable, Sendable, CustomStringConvertible {
 
     /// Parse a stored slot. `nil` when it doesn't start with a valid date.
     init?(stored: String?) {
-        guard let stored, stored.count >= 10 else { return nil }
-        let head = stored.prefix(10)
-        let rest = stored.dropFirst(10)
-        guard rest.isEmpty || rest.first == "T" else { return nil }
-        let parts = head.split(separator: "-")
-        guard parts.count == 3, parts[0].count == 4, parts[1].count == 2, parts[2].count == 2,
-              let y = Int(parts[0]), let m = Int(parts[1]), let d = Int(parts[2])
-        else { return nil }
+        guard var stored else { return nil }
+        // Byte by byte: lists parse thousands of these.
+        let parsed: (Int, Int, Int)? = stored.withUTF8 { b in
+            guard b.count >= 10, b.count == 10 || b[10] == 84, b[4] == 45, b[7] == 45 else { return nil }
+            func number(_ from: Int, _ to: Int) -> Int? {
+                var v = 0
+                for i in from..<to {
+                    guard b[i] >= 48, b[i] <= 57 else { return nil }
+                    v = v * 10 + Int(b[i] - 48)
+                }
+                return v
+            }
+            guard let y = number(0, 4), let m = number(5, 7), let d = number(8, 10) else { return nil }
+            return (y, m, d)
+        }
+        guard let (y, m, d) = parsed else { return nil }
         self.init(year: y, month: m, day: d)
     }
 
@@ -54,8 +79,6 @@ struct Day: Hashable, Comparable, Sendable, CustomStringConvertible {
     static func < (a: Day, b: Day) -> Bool {
         (a.year, a.month, a.day) < (b.year, b.month, b.day)
     }
-
-    private static let gregorian = Calendar(identifier: .gregorian)
 
     /// Stored days are Gregorian whatever the device's calendar, in the
     /// current local time zone (read each time, so zone changes apply).

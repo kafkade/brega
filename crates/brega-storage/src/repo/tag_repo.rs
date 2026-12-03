@@ -90,6 +90,27 @@ pub fn tags_for_entity(
     Ok(tags)
 }
 
+/// The tag names of every entity of `entity_kind`, each sorted by name.
+pub(crate) fn tags_by_entity(
+    conn: &Connection,
+    entity_kind: &str,
+) -> Result<std::collections::HashMap<Uuid, Vec<String>>, Error> {
+    let mut stmt = conn.prepare(
+        "SELECT et.entity_id, t.name
+         FROM entity_tags AS et
+         INNER JOIN tags AS t ON t.id = et.tag_id
+         WHERE et.entity_kind = ?1
+         ORDER BY t.name ASC",
+    )?;
+    let mut rows = stmt.query(params![entity_kind])?;
+    let mut out: std::collections::HashMap<Uuid, Vec<String>> = std::collections::HashMap::new();
+    while let Some(row) = rows.next()? {
+        let entity = parse_uuid_blob(&row.get::<_, Vec<u8>>(0)?)?;
+        out.entry(entity).or_default().push(row.get(1)?);
+    }
+    Ok(out)
+}
+
 /// Return every tag stored in the vault.
 ///
 /// # Errors

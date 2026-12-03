@@ -7,17 +7,20 @@ enum BregaTheme {
 
     // MARK: - Colors
     //
-    // Accessibility: All semantic colors use SwiftUI system adaptive colors
-    // which adjust for light/dark mode and increased contrast settings.
-    // Colors are never the sole indicator of meaning — all color-coded
-    // elements also have text labels or accessibility labels.
-    // WCAG AA contrast: system colors meet 4.5:1 ratio on default backgrounds.
+    // Accessibility (N-08): colors are never the only way meaning is shown
+    // (text, symbols, or shapes carry it too). System red and orange are
+    // below WCAG AA (4.5:1) for small text on light backgrounds, so the
+    // colors used for text (`destructive`, `warning`) are darker in light
+    // mode and lighter in dark mode (≥ 5:1 on plain and grouped
+    // backgrounds). The rest are for fills, icons, and tints.
 
     enum Colors {
-        static let accent = Color.blue
-        static let destructive = Color.red
+        /// The app's tint: system blue is just under 4.5:1 as small text on
+        /// white, so it's a little darker in light mode.
+        static let accent = Color.adaptive(light: (0.0, 0.40, 0.85), dark: (0.25, 0.60, 1.0))
+        static let destructive = Color.adaptive(light: (0.77, 0.08, 0.11), dark: (1.0, 0.42, 0.40))
         static let success = Color.green
-        static let warning = Color.orange
+        static let warning = Color.adaptive(light: (0.70, 0.31, 0.0), dark: (1.0, 0.65, 0.30))
 
         static let priorityHigh = Color.red
         static let priorityMedium = Color.orange
@@ -52,5 +55,25 @@ enum BregaTheme {
         static let md: CGFloat = 10
         static let lg: CGFloat = 16
         static let full: CGFloat = 999
+    }
+}
+
+extension Color {
+    /// A color with separate sRGB values for light and dark appearance.
+    static func adaptive(
+        light: (Double, Double, Double),
+        dark: (Double, Double, Double)
+    ) -> Color {
+        #if os(macOS)
+        Color(nsColor: NSColor(name: nil) { appearance in
+            let rgb = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? dark : light
+            return NSColor(srgbRed: rgb.0, green: rgb.1, blue: rgb.2, alpha: 1)
+        })
+        #else
+        Color(uiColor: UIColor { traits in
+            let rgb = traits.userInterfaceStyle == .dark ? dark : light
+            return UIColor(red: rgb.0, green: rgb.1, blue: rgb.2, alpha: 1)
+        })
+        #endif
     }
 }

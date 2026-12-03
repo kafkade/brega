@@ -6,6 +6,9 @@ import SwiftUI
 struct TimerView: View {
     @Environment(AppState.self) private var appState
     @State private var viewModel: TimerViewModel?
+    /// The focus ring grows with text size, up to what fits on a phone.
+    @ScaledMetric(relativeTo: .largeTitle) private var scaledRing: CGFloat = 220
+    private var ringSize: CGFloat { min(scaledRing, 320) }
 
     var body: some View {
         Group {
@@ -80,6 +83,7 @@ struct TimerView: View {
                     Button("Stop", role: .destructive) {
                         Task { await vm.stopTimer() }
                     }
+                    .foregroundStyle(BregaTheme.Colors.destructive)
                     .accessibilityIdentifier("stopTimer")
                 }
             }
@@ -89,7 +93,7 @@ struct TimerView: View {
                     TextField("What are you working on?", text: Binding(
                         get: { vm.newTimerTitle },
                         set: { vm.newTimerTitle = $0 }
-                    ))
+                    ), axis: .vertical)
                     .onSubmit { Task { await vm.startTimer() } }
                     .accessibilityIdentifier("timerTitle")
 
@@ -187,11 +191,12 @@ struct TimerView: View {
 
     @ViewBuilder
     private func startFocusView(vm: TimerViewModel) -> some View {
+        // Scrolls, so large text sizes wrap instead of being cut off.
+        ScrollView {
         VStack(spacing: BregaTheme.Spacing.xl) {
-            Spacer()
-
             Image(systemName: "brain.head.profile")
-                .font(.system(size: 60))
+                .font(.system(.largeTitle).weight(.light))
+                .imageScale(.large)
                 .foregroundStyle(BregaTheme.Colors.focusWork)
                 .accessibilityHidden(true)
 
@@ -213,6 +218,8 @@ struct TimerView: View {
             Text("25 min focus · 5 min break · 15 min after every 4th")
                 .font(.caption)
                 .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
 
             Button {
                 Task { await vm.startFocus() }
@@ -228,21 +235,23 @@ struct TimerView: View {
             Text("To focus on a task, start it from the task's details.")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
 
             if let error = vm.error {
                 Label(error, systemImage: "exclamationmark.triangle.fill")
                     .foregroundStyle(BregaTheme.Colors.destructive)
             }
-
-            Spacer()
+        }
+        .padding(.vertical, BregaTheme.Spacing.xxl)
+        .padding(.horizontal)
         }
     }
 
     @ViewBuilder
     private func activeFocusView(session: FocusSessionItem, vm: TimerViewModel) -> some View {
+        ScrollView {
         VStack(spacing: BregaTheme.Spacing.xl) {
-            Spacer()
-
             if let title = vm.focusTaskTitle {
                 Text(title)
                     .font(.headline)
@@ -260,31 +269,10 @@ struct TimerView: View {
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
 
-            HStack(spacing: BregaTheme.Spacing.lg) {
-                switch session.state {
-                case .working:
-                    Button("Pause") { Task { await vm.pauseFocus() } }
-                        .buttonStyle(.bordered)
-                        .accessibilityIdentifier("pauseFocus")
-                    Button("Done Early") { Task { await vm.completeCycle() } }
-                        .buttonStyle(.borderedProminent)
-                        .accessibilityHint("Ends this focus interval now and logs the time so far.")
-                case .shortBreak, .longBreak:
-                    Button("Start Next Focus") { Task { await vm.skipBreak() } }
-                        .buttonStyle(.borderedProminent)
-                        .accessibilityIdentifier("startNextFocus")
-                case .paused:
-                    Button("Resume") { Task { await vm.resumeFocus() } }
-                        .buttonStyle(.borderedProminent)
-                        .accessibilityIdentifier("resumeFocus")
-                case .completed, .aborted:
-                    EmptyView()
-                }
-
-                Button("Stop", role: .destructive) { Task { await vm.abortFocus() } }
-                    .buttonStyle(.bordered)
-                    .accessibilityHint("Ends the focus session and logs the time so far.")
-                    .accessibilityIdentifier("stopFocus")
+            // Side by side, or stacked when large text doesn't fit.
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: BregaTheme.Spacing.lg) { focusButtons(session: session, vm: vm) }
+                VStack(spacing: BregaTheme.Spacing.md) { focusButtons(session: session, vm: vm) }
             }
 
             if appState.focusAlertsFailed {
@@ -297,10 +285,41 @@ struct TimerView: View {
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
             }
-
-            Spacer()
         }
         .padding()
+        .padding(.vertical, BregaTheme.Spacing.xl)
+        }
+    }
+
+    /// The focus controls for the session's state.
+    @ViewBuilder
+    private func focusButtons(session: FocusSessionItem, vm: TimerViewModel) -> some View {
+        switch session.state {
+        case .working:
+            Button("Pause") { Task { await vm.pauseFocus() } }
+                .buttonStyle(.bordered)
+                .tint(.primary)
+                .accessibilityIdentifier("pauseFocus")
+            Button("Done Early") { Task { await vm.completeCycle() } }
+                .buttonStyle(.borderedProminent)
+                .accessibilityHint("Ends this focus interval now and logs the time so far.")
+        case .shortBreak, .longBreak:
+            Button("Start Next Focus") { Task { await vm.skipBreak() } }
+                .buttonStyle(.borderedProminent)
+                .accessibilityIdentifier("startNextFocus")
+        case .paused:
+            Button("Resume") { Task { await vm.resumeFocus() } }
+                .buttonStyle(.borderedProminent)
+                .accessibilityIdentifier("resumeFocus")
+        case .completed, .aborted:
+            EmptyView()
+        }
+
+        Button("Stop", role: .destructive) { Task { await vm.abortFocus() } }
+            .buttonStyle(.bordered)
+            .tint(BregaTheme.Colors.destructive)
+            .accessibilityHint("Ends the focus session and logs the time so far.")
+            .accessibilityIdentifier("stopFocus")
     }
 
     private func countdown(session: FocusSessionItem, now: Date) -> some View {
@@ -319,11 +338,16 @@ struct TimerView: View {
                     .font(.headline)
                     .foregroundStyle(focusColor(for: session.state))
                 Text(Self.clock(remaining))
-                    .font(.system(size: 44, weight: .semibold, design: .rounded))
+                    .font(.system(.largeTitle, design: .rounded).weight(.semibold))
                     .monospacedDigit()
             }
+            .padding(BregaTheme.Spacing.xl)
+            // Large text sizes still fit inside the ring; VoiceOver reads
+            // the time from the accessibility value.
+            .minimumScaleFactor(0.5)
+            .lineLimit(1)
         }
-        .frame(width: 220, height: 220)
+        .frame(width: ringSize, height: ringSize)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(focusLabel(for: session.state))
         .accessibilityValue("\(Self.clock(remaining)) left")

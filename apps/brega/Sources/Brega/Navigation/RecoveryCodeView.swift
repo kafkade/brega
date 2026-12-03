@@ -36,7 +36,7 @@ struct RecoveryCodeView: View {
                         "The vault key couldn't be stored on this device (\(reason)) You'll need this code to open the vault next time.",
                         systemImage: "exclamationmark.triangle.fill"
                     )
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(BregaTheme.Colors.warning)
                     .font(.callout)
                 }
 
