@@ -47,8 +47,10 @@ checklist). It now runs one query each for all tasks.
 ### App
 
 `PerformanceTests` (app unit tests, in CI) maps 5,000 core task records to
-app models and builds each list, failing over 50 ms. Debug build, Apple M4
-Pro Mac:
+app models and builds each list. It fails over 200 ms, not 50 ms: as a
+debug build on a shared CI runner it takes about 80 ms, so it guards against
+regressions like the one below rather than checking the budget, which is
+measured here. Debug build, Apple M4 Pro Mac:
 
 | Step | Before | After |
 | --- | ---: | ---: |

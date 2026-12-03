@@ -58,6 +58,18 @@ ignore = [
     "RUSTSEC-2023-0019",
     # proc-macro-error via ouroboros_macro -> allsorts -> printpdf (build-time).
     "RUSTSEC-2024-0370",
+    # basic-toml is unmaintained (no known vulnerability). Build-time-only
+    # transitive dependency of the dormant CLI's Fluent macros
+    # (i18n-config -> i18n-embed-fl / i18n-embed-impl), reading the crate's own
+    # i18n.toml at compile time. No safe upgrade available.
+    "RUSTSEC-2026-0374",
+    # zbus_names, zvariant, and zvariant_derive are unmaintained (no known
+    # vulnerabilities). They reach only the dormant CLI, through keyring's
+    # Linux Secret Service backend (keyring -> secret-service / zbus 4), and
+    # carry D-Bus messages to the local session bus. No safe upgrade available.
+    "RUSTSEC-2026-0371",
+    "RUSTSEC-2026-0370",
+    "RUSTSEC-2026-0372",
 ]
 
 [licenses]
