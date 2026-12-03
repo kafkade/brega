@@ -12,6 +12,8 @@ struct HabitDetailView: View {
     @State private var notFound = false
     @State private var confirmArchive = false
     @State private var error: String?
+    /// The streak ring grows with the text inside it.
+    @ScaledMetric(relativeTo: .title) private var ringSize: CGFloat = 120
 
     var body: some View {
         Group {
@@ -35,11 +37,11 @@ struct HabitDetailView: View {
                     ZStack {
                         Circle()
                             .stroke(Color.secondary.opacity(0.2), lineWidth: 8)
-                            .frame(width: 120, height: 120)
+                            .frame(width: ringSize, height: ringSize)
                         Circle()
                             .trim(from: 0, to: min(Double(habit.streakCurrent) / max(Double(habit.streakBest), 1), 1.0))
                             .stroke(BregaTheme.Colors.habitBuild, style: StrokeStyle(lineWidth: 8, lineCap: .round))
-                            .frame(width: 120, height: 120)
+                            .frame(width: ringSize, height: ringSize)
                             .rotationEffect(.degrees(-90))
                         VStack(spacing: 2) {
                             Text("\(habit.streakCurrent)")
@@ -101,6 +103,7 @@ struct HabitDetailView: View {
             if habit.archivedAt == nil {
                 Section {
                     Button("Archive Habit", role: .destructive) { confirmArchive = true }
+                        .foregroundStyle(BregaTheme.Colors.destructive)
                         .accessibilityIdentifier("archiveHabit")
                 }
             }

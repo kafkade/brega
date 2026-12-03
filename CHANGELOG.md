@@ -84,6 +84,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Faster with large vaults** (#244, N-07): task lists, the Timer screen's
+  totals, and the Weekly Review load about 3× faster in the core, and the app
+  turns thousands of tasks into a list about 20× faster. With 5,000 tasks and
+  50,000 sync events every list and action takes well under 100 ms.
+- **Accessibility** (#244, N-08): priority is shown with one to three
+  exclamation marks, not color alone; error, warning, and button text meet
+  WCAG AA contrast; and habits, the Weekly Review, focus, and the timer lay
+  out without cutting off text at the largest text sizes.
 - **Concurrent edits merge automatically** (#241, R-07): when two devices
   change the same field while apart, both end up with the latest edit and the
   other value is kept in history, instead of the edit being flagged for

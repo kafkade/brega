@@ -35,6 +35,22 @@ pub fn list(conn: &Connection, task_id: Uuid) -> Result<Vec<ChecklistItem>, Erro
     Ok(items)
 }
 
+/// Every task's checklist items, each ordered by position.
+pub(crate) fn items_by_task(
+    conn: &Connection,
+) -> Result<std::collections::HashMap<Uuid, Vec<ChecklistItem>>, Error> {
+    let sql = format!("{SELECT_ITEM_SQL} ORDER BY task_id, position ASC");
+    let mut stmt = conn.prepare(&sql)?;
+    let mut rows = stmt.query(params![])?;
+    let mut out: std::collections::HashMap<Uuid, Vec<ChecklistItem>> =
+        std::collections::HashMap::new();
+    while let Some(row) = rows.next()? {
+        let item = read_item_row(row)?;
+        out.entry(item.task_id).or_default().push(item);
+    }
+    Ok(out)
+}
+
 /// Append a new checklist item to a task and return the stored row.
 ///
 /// # Errors

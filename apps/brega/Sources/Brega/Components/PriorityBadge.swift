@@ -1,6 +1,7 @@
 import SwiftUI
 
-/// Small colored circle indicating task priority.
+/// Task priority: one, two, or three exclamation marks (Low, Medium,
+/// High), so it reads without color too.
 struct PriorityBadge: View {
     let priority: Priority
 
@@ -12,10 +13,18 @@ struct PriorityBadge: View {
         }
     }
 
+    private var symbol: String {
+        switch priority {
+        case .high: "exclamationmark.3"
+        case .medium: "exclamationmark.2"
+        case .low: "exclamationmark"
+        }
+    }
+
     var body: some View {
-        Circle()
-            .fill(color)
-            .frame(width: 8, height: 8)
+        Image(systemName: symbol)
+            .font(.caption.weight(.bold))
+            .foregroundStyle(color)
             .accessibilityLabel("\(priority.accessibilityName) priority")
     }
 }

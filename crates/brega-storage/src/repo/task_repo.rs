@@ -1,6 +1,6 @@
 //! Repository functions for tasks.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use time::OffsetDateTime;
@@ -145,6 +145,21 @@ pub fn get_dependencies(conn: &Connection, task_id: Uuid) -> Result<Vec<Uuid>, E
     Ok(dependencies)
 }
 
+/// Every task's dependencies, in the order they were added.
+fn dependencies_by_task(conn: &Connection) -> Result<HashMap<Uuid, Vec<Uuid>>, Error> {
+    let mut stmt =
+        conn.prepare("SELECT task_id, depends_on_id FROM task_dependencies ORDER BY rowid ASC")?;
+    let mut rows = stmt.query(params![])?;
+    let mut out: HashMap<Uuid, Vec<Uuid>> = HashMap::new();
+    while let Some(row) = rows.next()? {
+        let task = parse_uuid_blob(&row.get::<_, Vec<u8>>(0)?)?;
+        out.entry(task)
+            .or_default()
+            .push(parse_uuid_blob(&row.get::<_, Vec<u8>>(1)?)?);
+    }
+    Ok(out)
+}
+
 /// Return all task UUIDs that depend on a task.
 ///
 /// # Errors
@@ -220,13 +235,19 @@ pub fn list(conn: &Connection, include_deleted: bool) -> Result<Vec<Task>, Error
         let mut stmt = conn.prepare(&sql)?;
         let mut rows = stmt.query(params![])?;
         while let Some(row) = rows.next()? {
-            tasks.push(read_task_row(conn, row)?);
+            tasks.push(read_task_row(row)?);
         }
     }
 
+    // One query each for every task's dependencies, tags, and checklist,
+    // not three per task: lists of thousands stay fast (N-07).
+    let mut deps = dependencies_by_task(conn)?;
+    let mut tags = tag_repo::tags_by_entity(conn, ENTITY_KIND)?;
+    let mut checklists = checklist_repo::items_by_task(conn)?;
     for task in &mut tasks {
-        task.tags = tag_repo::tags_for_entity(conn, task.id, ENTITY_KIND)?;
-        task.checklist = checklist_repo::list(conn, task.id)?;
+        task.depends_on = deps.remove(&task.id).unwrap_or_default();
+        task.tags = tags.remove(&task.id).unwrap_or_default();
+        task.checklist = checklists.remove(&task.id).unwrap_or_default();
     }
 
     Ok(tasks)
@@ -506,7 +527,8 @@ where
     let mut stmt = conn.prepare(&sql)?;
     let mut rows = stmt.query(params)?;
     if let Some(row) = rows.next()? {
-        let mut task = read_task_row(conn, row)?;
+        let mut task = read_task_row(row)?;
+        task.depends_on = get_dependencies(conn, task.id)?;
         task.tags = tag_repo::tags_for_entity(conn, task.id, ENTITY_KIND)?;
         task.checklist = checklist_repo::list(conn, task.id)?;
         return Ok(Some(task));
@@ -558,7 +580,9 @@ fn validate_estimate(estimate_minutes: Option<u32>) -> Result<(), Error> {
     Ok(())
 }
 
-fn read_task_row(conn: &Connection, row: &Row<'_>) -> Result<Task, Error> {
+/// A task row without its dependencies, tags, or checklist (the callers
+/// load those).
+fn read_task_row(row: &Row<'_>) -> Result<Task, Error> {
     let id_bytes: Vec<u8> = row.get("id")?;
     let id = parse_uuid_blob(&id_bytes)?;
     let sid_value: i64 = row.get("sid")?;
@@ -592,7 +616,7 @@ fn read_task_row(conn: &Connection, row: &Row<'_>) -> Result<Task, Error> {
         evening: parse_bool(evening_raw)?,
         udas: UdaValues::from_json(&udas_raw),
         tags: Vec::new(),
-        depends_on: get_dependencies(conn, id)?,
+        depends_on: Vec::new(),
         checklist: Vec::new(),
         urgency: row.get("urgency_cache")?,
         created_at: parse_timestamp(&row.get::<_, String>("created_at")?)?,

@@ -90,6 +90,7 @@ cargo fmt --check
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo test --workspace --all-features
 cargo test -p brega-storage --test sync_substrate        # sync scenarios
+cargo test --release -p brega-uniffi --test perf_baseline -- --ignored --nocapture  # N-07 timings
 cargo build -p brega-core --target wasm32-unknown-unknown --no-default-features --features core
 cargo +1.95 check --workspace --all-features              # MSRV job
 cargo xtask xcframework && (cd bindings/swift && swift test)   # Apple bindings (macOS)
