@@ -99,6 +99,9 @@ final class AccessibilityUITests: XCTestCase {
         "Lists/Logbook", "Lists/Work", "Weekly Review/Nothing planned",
     ]
 
+    /// Height of the blurred edge iOS 26 draws above the tab bar.
+    private static let tabBarEdge: CGFloat = 44
+
     /// Let navigation animations finish so the audit sees a settled screen.
     private func settle() {
         Thread.sleep(forTimeInterval: 0.8)
@@ -109,8 +112,11 @@ final class AccessibilityUITests: XCTestCase {
     ///
     /// Not failures: contrast that "nearly passed" (the system's own
     /// secondary text styles), contrast of disabled controls (exempt under
-    /// WCAG 1.4.3), and contrast of rows scrolled under the translucent tab
-    /// bar (measured against the bar, not their own background).
+    /// WCAG 1.4.3), and contrast of content under or just above the
+    /// translucent tab bar. iOS 26's audit measures that against the bar's
+    /// blurred edge rather than the content's own background: a footer
+    /// 19 pt above the bar, rendered at 5.4:1, was flagged; scrolled away,
+    /// it passed.
     @MainActor
     private func audit(_ app: XCUIApplication, _ screen: String) {
         settle()
@@ -125,7 +131,12 @@ final class AccessibilityUITests: XCTestCase {
                     if let element = issue.element {
                         if !element.isEnabled { return true }
                         let bar = app.tabBars.firstMatch
-                        if bar.exists, element.frame.intersects(bar.frame) { return true }
+                        if bar.exists {
+                            let edge = Self.tabBarEdge
+                            let zone = CGRect(x: bar.frame.minX, y: bar.frame.minY - edge,
+                                              width: bar.frame.width, height: bar.frame.height + edge)
+                            if element.frame.intersects(zone) { return true }
+                        }
                     }
                 }
                 if issue.auditType == .textClipped, let element = issue.element,
@@ -159,7 +170,13 @@ final class AccessibilityUITests: XCTestCase {
         let code = codeLabel.label == "Recovery code" ? (codeLabel.value as? String ?? "") : codeLabel.label
         let lastGroup = String(code.replacingOccurrences(of: " ", with: "").split(separator: "-").last ?? "")
         let field = app.textFields["recoveryConfirmInput"]
+        // Right after the audit, a tap can land before the field accepts
+        // focus (seen on CI); type only once it has it.
+        let focused = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hasKeyboardFocus == true"), object: field)
         field.tap()
+        if XCTWaiter.wait(for: [focused], timeout: 3) != .completed {
+            field.tap()
+        }
         field.typeText(lastGroup)
         app.buttons["confirmRecoveryCode"].tap()
         XCTAssertTrue(app.descendants(matching: .any)["mainContent"].waitForExistence(timeout: 10))

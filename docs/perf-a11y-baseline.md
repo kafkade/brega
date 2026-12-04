@@ -88,8 +88,10 @@ Both pass. Not counted as failures, with reasons recorded in the test:
 
 - Contrast that "nearly passed" (the system's own secondary text styles).
 - Contrast of disabled controls (exempt under WCAG 1.4.3).
-- Contrast of, and unlocatable reports for, content scrolled under the
-  translucent tab bar (measured against the bar; checked on screenshots).
+- Contrast of, and unlocatable reports for, content under or within 44 pt
+  above the translucent tab bar. On iOS 26 the audit measures it against the
+  bar's blurred edge: a footer rendered at 5.4:1 was flagged there and passed
+  once scrolled away (checked on screenshots).
 - Three system list labels with an icon reported as clipped at AX5 but fully
   visible: Lists › Logbook, an area row, Weekly Review › "Nothing planned".
 
