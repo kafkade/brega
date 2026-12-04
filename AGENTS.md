@@ -96,6 +96,9 @@ cargo +1.95 check --workspace --all-features              # MSRV job
 cargo xtask xcframework && (cd bindings/swift && swift test)   # Apple bindings (macOS)
 (cd apps/brega && xcodegen generate && xcodebuild test -project Brega.xcodeproj \
   -scheme Brega -destination 'platform=macOS' CODE_SIGN_IDENTITY=-)  # app
+(cd apps/brega && TEST_RUNNER_BREGA_DEVICE_TIMING=1 xcodebuild test -project Brega.xcodeproj \
+  -scheme Brega -destination 'platform=macOS' -configuration Release ENABLE_TESTABILITY=YES \
+  CODE_SIGN_IDENTITY=- -only-testing:BregaTests/DeviceTimingTests)  # N-07 on-device (~7 min; iPhone: docs/perf-a11y-baseline.md)
 npx markdownlint-cli2 "**/*.md"
 ```
 

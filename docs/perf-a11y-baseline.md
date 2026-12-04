@@ -61,11 +61,71 @@ per task) and planned/due days validated through `Calendar`. Both are now
 parsed directly from the string's bytes (tests check they agree with
 Foundation), with the formatter as a fallback for unusual forms.
 
-### On the owner's iPhone (manual)
+### On the owner's devices
 
-Not yet measured. Run `PerformanceTests` on the iPhone from Xcode (a free
-Personal Team signs it), and use the app with a copy of the fixture vault.
-Release builds are faster than the debug figures above.
+`DeviceTimingTests` (app unit tests; opt-in, skipped unless enabled, so CI
+never runs it) builds the same fixture through the public API and times the
+data path of the main screens and actions **through the app's client**: the
+core, the client, and mapping and filtering into the app's models. It
+doesn't include SwiftUI rendering, launching, or opening the vault; judge
+rendering during the VoiceOver walkthrough below. Each action includes the
+reload its screen does afterwards, and each row checks it loaded or changed
+what it names. It fails if any median (of 11) is 100 ms or more.
+
+Differences from the core baseline: habits have no history (the app can
+only log today), and all timers are logged around the time of the run, so
+today's and this week's totals carry every block. Building the fixture
+takes 5–7 minutes on an M4 Pro Mac. Run it in Release, as shipped (the
+Rust core is always the optimized `apple-ffi` build from
+`cargo xtask xcframework`).
+
+Mac:
+
+```sh
+cargo xtask xcframework
+cd apps/brega && xcodegen generate
+TEST_RUNNER_BREGA_DEVICE_TIMING=1 xcodebuild test -project Brega.xcodeproj \
+  -scheme Brega -destination 'platform=macOS' -configuration Release \
+  ENABLE_TESTABILITY=YES CODE_SIGN_IDENTITY=- \
+  -only-testing:BregaTests/DeviceTimingTests
+```
+
+iPhone (connected, Developer Mode on). Pass your team ID to `xcodebuild`
+itself (the generated project doesn't keep it); a free Personal Team should
+work, but this hasn't been tried on hardware yet. A phone that isn't
+registered yet may also need `-allowProvisioningDeviceRegistration`:
+
+```sh
+cargo xtask xcframework
+cd apps/brega && xcodegen generate
+TEST_RUNNER_BREGA_DEVICE_TIMING=1 xcodebuild test -project Brega.xcodeproj \
+  -scheme Brega -destination 'platform=iOS,name=<iPhone name>' \
+  -configuration Release ENABLE_TESTABILITY=YES \
+  DEVELOPMENT_TEAM='<team ID>' -allowProvisioningUpdates \
+  -only-testing:BregaTests/DeviceTimingTests
+```
+
+A valid run says `Executed 1 test, with 0 failures` (not "skipped") and
+prints the table; it's also attached to the test result as "Device
+timings".
+
+Measured 2026-12-03 (Release; 52,031 events). Fill in the iPhone column
+from your run:
+
+| Screen or action | Mac16,7 (M4 Pro), macOS 27.2.1 | iPhone |
+| --- | ---: | ---: |
+| Today / Inbox / Upcoming / Logbook / area list | 46.5–48.5 ms | |
+| Task details | 0.3 ms | |
+| Task details, fresh client (vault already open) | 48.4 ms | |
+| Timer screen (idle / focus on a task) | 25.6 / 25.7 ms | |
+| Timer totals, this week | 15.6 ms | |
+| Weekly Review | 15.7 ms | |
+| Habits (no history) | 0.5 ms | |
+| Add task + Today reload | 49.8 ms | |
+| Edit task + details reload | 1.5 ms | |
+| Complete from Today + reload | 50.7 ms | |
+| Timer screen: start / stop timer + reload | 25.2 / 25.1 ms | |
+| Check off / undo habit + reload (no history) | 1.1 / 1.0 ms | |
 
 ## N-08: accessibility
 
@@ -109,11 +169,46 @@ Both pass. Not counted as failures, with reasons recorded in the test:
 | Focus countdown at a fixed font size | Scales with text size; ring grows with it |
 | Focus screens cut off text at large sizes | Scroll, and text wraps |
 | Timer title field cut off at large sizes | Grows to more lines |
+| Habit check-off button read only "Done today" | Named after its habit; state is its value |
 
-### Remaining manual checks
+### VoiceOver walkthrough (manual)
 
-- **Mac:** the audit runs on iPhone only. Check VoiceOver and larger text on
-  the Mac app by hand.
-- **VoiceOver walkthrough:** the audit checks every element has a label; it
-  doesn't judge whether the labels read well in order. Walk Today → task
-  details → focus → habits with VoiceOver on the iPhone.
+The audit checks that every element has a label, not that the labels read
+well, in order, and announce changes. On the iPhone, with VoiceOver on
+(Settings › Accessibility › VoiceOver) and a few tasks, an area, and two
+habits:
+
+1. **Unlock and Today.** Swipe through Today. Each task is one element that
+   reads its title and its details (priority as "High priority" or "Medium
+   priority", planned day, due date, estimate) in a sensible order; Low
+   priority has no badge in lists. Nothing reads as just "button" or
+   "image".
+2. **Complete a task.** First open the rotor's Buttons list: can you tell
+   which task each complete button belongs to? Then complete a task from its
+   row. It leaves Today; check it's in Lists › Logbook as done.
+3. **Task details.** Title, area, estimate, and tracked time read with their
+   values. Set Low priority, then None, in the editor; both are announced.
+4. **Timer.** Start a timer from the task. The running timer reads its
+   title and elapsed time; Stop is reachable and labelled.
+5. **Focus.** Start focus. The countdown reads its phase and the time left
+   when you move to it, and VoiceOver doesn't speak it every second on its
+   own. After Pause or Resume, note whether the change is announced; moving
+   back to the countdown must read the new state.
+6. **Habits.** With two habits, each check-off button reads its habit's name
+   and "Not done today". Double-tap: note whether the change is announced;
+   moving away and back must read "Done today", and "Not done today" after
+   undo. Streak and level read as words, not symbols.
+7. **Weekly Review and Settings.** Swipe through both; headings and values
+   read in visual order.
+8. **Largest text.** Settings › Accessibility › Display & Text Size ›
+   Larger Text: turn on Larger Accessibility Sizes, then move the slider to
+   the maximum. Repeat 1, 3, 5, and 6: nothing is cut off, every control can
+   be reached by scrolling, and lists show without a visible delay.
+
+Mac: VoiceOver (⌘F5) through Today, task details, and Habits, and the
+largest text size in System Settings › Accessibility › Display.
+
+| Date | Device | OS | Steps passed | Issues found |
+| --- | --- | --- | --- | --- |
+| | iPhone | | | |
+| | Mac | | | |

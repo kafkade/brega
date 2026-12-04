@@ -20,13 +20,21 @@ final class HabitsUITests: XCTestCase {
 
         let toggle = app.buttons["habitToggle"]
         XCTAssertTrue(toggle.waitForExistence(timeout: 5))
-        XCTAssertEqual(toggle.label, "Not done today")
+        // The toggle names its habit, so it reads on its own (e.g. in the
+        // VoiceOver rotor); the state is its value.
+        XCTAssertEqual(toggle.label, "Read 10 pages")
+        XCTAssertEqual(toggle.value as? String, "Not done today")
         toggle.tap()
-        XCTAssertTrue(app.buttons["Done today"].waitForExistence(timeout: 5))
+        XCTAssertTrue(waitForValue(toggle, "Done today"))
         XCTAssertTrue(app.staticTexts["Current streak: 1 days"].exists || app.descendants(matching: .any)["Current streak: 1 days"].exists)
 
-        app.buttons["Done today"].tap()
-        XCTAssertTrue(app.buttons["Not done today"].waitForExistence(timeout: 5), "tapping again undoes today")
+        toggle.tap()
+        XCTAssertTrue(waitForValue(toggle, "Not done today"), "tapping again undoes today")
+    }
+
+    private func waitForValue(_ element: XCUIElement, _ value: String) -> Bool {
+        let expectation = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", value), object: element)
+        return XCTWaiter.wait(for: [expectation], timeout: 5) == .completed
     }
 
     /// Onboard: create the vault and confirm its recovery code.

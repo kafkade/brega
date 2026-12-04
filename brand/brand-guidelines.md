@@ -49,6 +49,9 @@ keeps you moving to the next thing; the mark is that last part.
 Signal yellow is for the mark and for brega-specific highlights. Interface and
 text colours come from the kafkade Flexoki tokens.
 
+Every kafkade app's tile colour and measured contrast are in the
+[colour registry](https://github.com/kafkade/brand/blob/main/docs/colour-registry.md).
+
 ## Typography
 
 - **Wordmark:** Space Grotesk SemiBold, tracking −0.02em, outlined in the SVGs
