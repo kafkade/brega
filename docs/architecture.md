@@ -1141,6 +1141,10 @@ completion = ["clap_complete"]
 | `docker build brega-server`         | tag `v*`                 | server image (AGPL notice baked in) |
 | `mdbook build docs/`                  | every push to main       | docs site                           |
 
+> Since #232 the CLI, server, and web targets are dormant: gating CI covers the
+> workspace `default-members` and the Apple app, and tags ship no CLI binaries
+> or server image ([release-v1.md](release-v1.md)).
+
 Matrix OSes: `ubuntu-latest`, `macos-14` (arm64), `windows-latest`. MSRV pinned in `rust-toolchain.toml`; bumped explicitly.
 
 ---

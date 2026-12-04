@@ -166,6 +166,10 @@ navigate, `Tab` to switch panes, `Enter` to select, `d` to complete,
 
 ## Install
 
+> Releases after 0.5.0 no longer build CLI binaries or update the Homebrew
+> formula (#232). The channels below serve 0.5.0 and earlier; build from
+> source for anything newer.
+
 ### Homebrew (macOS / Linux)
 
 ```sh
@@ -234,12 +238,12 @@ sign-off (`git commit -s`).
 ## Development
 
 ```sh
-# Build + test
-cargo build --workspace
-cargo test --workspace
+# Build + test (active crates; add --workspace for the dormant ones)
+cargo build
+cargo test
 
 # Lint
-cargo clippy --workspace --all-targets -- -D warnings
+cargo clippy --all-targets -- -D warnings
 cargo fmt --all -- --check
 cargo deny check
 

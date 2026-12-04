@@ -63,6 +63,8 @@ jobs:
               - 'crates/brega-account/**'
 
   # ── Rust checks ──────────────────────────────────────────────────────────────
+  # Gating Rust jobs cover the workspace `default-members` (the crates the v1
+  # app uses); dormant crates are checked by the non-gating `dormant` job.
 
   check:
     name: Check
@@ -75,9 +77,7 @@ jobs:
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
       - uses: Swatinem/rust-cache@v2
-      - run: cargo check --workspace --all-features
-      - name: Validate localization catalogs
-        run: cargo xtask i18n-check
+      - run: cargo check --all-features --all-targets
 
   test:
     name: Test
@@ -87,14 +87,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        # v1 ships on iPhone and Mac only; Windows was for the dormant CLI.
+        os: [ubuntu-latest, macos-latest]
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
       - uses: Swatinem/rust-cache@v2
-      - run: cargo test --workspace --all-features
+      - run: cargo test --all-features
 
   clippy:
     name: Clippy
@@ -108,7 +109,7 @@ jobs:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
           components: clippy
       - uses: Swatinem/rust-cache@v2
-      - run: cargo clippy --workspace --all-features --all-targets -- -D warnings
+      - run: cargo clippy --all-features --all-targets -- -D warnings
 
   fmt:
     name: Formatting
@@ -153,7 +154,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: msrv
-      - run: cargo check --workspace --all-features
+      - run: cargo check --all-features
 
   deny:
     name: cargo-deny
@@ -166,24 +167,6 @@ jobs:
         with:
           command: check
           arguments: --all-features
-
-  dist-plan:
-    name: cargo-dist plan (validate config)
-    needs: changes
-    if: github.event_name == 'push' || needs.changes.outputs.rust == 'true' || needs.changes.outputs.ci == 'true'
-    runs-on: ubuntu-latest
-    # Linux-only; cargo-dist is platform-independent for the plan step.
-    steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: ${{ env.RUST_TOOLCHAIN }}
-      - name: Install cargo-dist
-        uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-dist@0.22.1
-      - name: Validate dist-workspace.toml
-        run: cargo dist plan
 
   # ── Documentation ────────────────────────────────────────────────────────────
 
@@ -219,7 +202,7 @@ jobs:
         with:
           tool: cargo-llvm-cov
       - name: Generate coverage (codecov format)
-        run: cargo llvm-cov --workspace --all-features --codecov --output-path codecov.json
+        run: cargo llvm-cov --all-features --codecov --output-path codecov.json
       - name: Upload to Codecov
         uses: codecov/codecov-action@v7
         with:
@@ -285,7 +268,32 @@ jobs:
           xcodebuild test -project Brega.xcodeproj -scheme BregaUITests -destination "id=$udid" \
             "${limits[@]}" -retry-tests-on-failure -test-iterations 2
 
-  # --- Web app build + tests ---
+  # Non-gating: dormant crates and tools (docs/release-v1.md, #232). A failure
+  # here shows on the PR but doesn't block it.
+  dormant:
+    name: Dormant crates
+    needs: changes
+    if: github.event_name == 'push' || needs.changes.outputs.rust == 'true' || needs.changes.outputs.ci == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: dormant
+      - name: Clippy (whole workspace)
+        run: cargo clippy --workspace --all-features --all-targets -- -D warnings
+      - name: Test dormant crates
+        run: >-
+          cargo test --all-features -p brega-account -p brega-caldav -p brega-cli
+          -p brega-export -p brega-import -p brega-server -p brega-wasm
+      - name: Validate CLI localization catalogs
+        run: cargo xtask i18n-check
+
+  # Non-gating: the web console is dormant (apps/web/DORMANT.md).
   web:
     name: Web build
     needs: changes
@@ -322,11 +330,13 @@ jobs:
   # ── Summary gate ─────────────────────────────────────────────────────────────
   # Single required status check for branch protection / auto-merge.
   # Downstream jobs may be skipped (path filters) — that is OK; only failures
-  # or cancellations block.  `coverage` is intentionally not in `needs` yet.
+  # or cancellations block.  `coverage`, `dormant`, and `web` are deliberately
+  # not in `needs`. The ruleset in kafkade/github-infra (repos/brega/main.tf)
+  # requires only this job's `CI` check.
   ci:
     name: CI
     if: always()
-    needs: [changes, check, test, clippy, fmt, wasm, msrv, deny, dist-plan, markdownlint, apple, web]
+    needs: [changes, check, test, clippy, fmt, wasm, msrv, deny, markdownlint, apple]
     runs-on: ubuntu-latest
     steps:
       - name: Fail if any dependency failed

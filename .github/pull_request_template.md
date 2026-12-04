@@ -52,7 +52,7 @@
 ## Checklist
 
 - [ ] I have read [CONTRIBUTING.md](CONTRIBUTING.md)
-- [ ] Tests pass (`cargo test --workspace`)
-- [ ] Clippy passes (`cargo clippy --workspace -- -D warnings`)
+- [ ] Tests pass (`cargo test`)
+- [ ] Clippy passes (`cargo clippy --all-targets -- -D warnings`)
 - [ ] Formatting passes (`cargo fmt --check`)
 - [ ] I have updated documentation (if applicable)

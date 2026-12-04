@@ -7,6 +7,8 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 authors.workspace = true
+# Dormant (see DORMANT.md): not published.
+publish = false
 description = "Zero-I/O account signup/login orchestration (2SKD + SRP-6a) shared by every brega client edge."
 
 [lints]

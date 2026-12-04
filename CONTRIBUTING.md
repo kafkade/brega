@@ -21,7 +21,10 @@ This project follows the [Contributor Covenant Code of Conduct](CODE_OF_CONDUCT.
 git clone https://github.com/kafkade/brega.git
 cd brega
 
-# Build all crates
+# Build the active crates (workspace default-members)
+cargo build
+
+# Build everything, including dormant crates (see their DORMANT.md)
 cargo build --workspace
 
 # Build the CLI
@@ -34,8 +37,8 @@ wasm-pack build crates/brega-core --target web --features core
 ## Running Tests
 
 ```sh
-# Run all tests
-cargo test --workspace
+# Run tests for the active crates
+cargo test
 
 # Run tests for a specific crate
 cargo test -p brega-core
@@ -58,18 +61,18 @@ cargo fmt --check
 cargo fmt
 
 # Linting (clippy)
-cargo clippy --workspace --all-targets -- -D warnings
+cargo clippy --all-targets -- -D warnings
 
 # License + advisory audit (matches CI's `deny` job)
 cargo deny check
 
-# Localization catalogs (id parity + Fluent parse)
+# Run the test suite (active crates)
+cargo test
+
+# All checks run in CI on every pull request. Dormant crates are checked
+# (clippy, tests, CLI localization catalogs) in a non-gating job:
+cargo clippy --workspace --all-targets -- -D warnings
 cargo xtask i18n-check
-
-# Run the full test suite
-cargo test --workspace
-
-# All checks run in CI on every pull request
 ```
 
 ## Development Workflow
@@ -106,8 +109,8 @@ For multi-component changes, include the component:
 
 ### Pull Request Checklist
 
-- [ ] Tests pass (`cargo test --workspace`)
-- [ ] Clippy passes (`cargo clippy --workspace -- -D warnings`)
+- [ ] Tests pass (`cargo test`)
+- [ ] Clippy passes (`cargo clippy --all-targets -- -D warnings`)
 - [ ] Formatting passes (`cargo fmt --check`)
 - [ ] Commits are signed off (DCO)
 - [ ] PR description follows the template

@@ -84,6 +84,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **CLI, server, web console, CalDAV, and import/export are dormant** (#232):
+  tagged releases no longer ship CLI binaries or update the Homebrew formula,
+  and these crates are no longer published or built by default. The code stays
+  in the repository; 0.5.0 remains installable.
 - **Faster with large vaults** (#244, N-07): task lists, the Timer screen's
   totals, and the Weekly Review load about 3× faster in the core, and the app
   turns thousands of tasks into a list about 20× faster. With 5,000 tasks and

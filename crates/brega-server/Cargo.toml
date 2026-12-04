@@ -9,6 +9,8 @@ license = "AGPL-3.0-only"
 repository.workspace = true
 homepage.workspace = true
 authors.workspace = true
+# Dormant (see DORMANT.md): not published.
+publish = false
 readme = "README.md"
 
 # brega-server has its own distribution path (Docker image, hand-built

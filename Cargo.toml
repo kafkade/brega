@@ -16,18 +16,16 @@ members = [
     "crates/brega-wasm",
     "xtask",
 ]
+# `cargo build`/`test`/`clippy` without `--workspace` cover only the crates the
+# v1 app uses (docs/release-v1.md). The rest are dormant (see each crate's
+# DORMANT.md): still compiled by CI's non-gating `Dormant crates` job. Dormant
+# `brega-account` is also built as a dependency of `brega-uniffi`.
 default-members = [
     "crates/brega-core",
     "crates/brega-crypto",
-    "crates/brega-account",
     "crates/brega-parse",
     "crates/brega-storage",
     "crates/brega-sync",
-    "crates/brega-import",
-    "crates/brega-export",
-    "crates/brega-caldav",
-    "crates/brega-cli",
-    "crates/brega-server",
     "crates/brega-uniffi",
 ]
 

@@ -17,8 +17,11 @@ Code prefix and `tock-server.db` filenames keep the old name.
   issues cite requirement IDs.
 - **Dormant** (keep compiling, don't extend unless asked): `brega-cli` (incl.
   TUI), `brega-server`, `brega-wasm` + `apps/web`, `brega-account` (SRP),
-  `brega-caldav`, `brega-import`, `brega-export`, and `apps/ios|macos|watchos`
-  (superseded by `apps/brega`; see their `DORMANT.md`).
+  `brega-caldav`, `brega-import`, `brega-export`, `deploy/` (Docker, Helm,
+  systemd), and `apps/ios|macos|watchos` (superseded by `apps/brega`). Each has
+  a `DORMANT.md`. Dormant crates are outside `default-members`, `publish =
+  false`, and checked only by the non-gating `Dormant crates` CI job; tagged
+  releases ship no CLI binaries or Homebrew formula.
 
 ## Layout
 
@@ -87,12 +90,13 @@ Toolchain is pinned in `rust-toolchain.toml` (1.95.0, also the MSRV).
 
 ```sh
 cargo fmt --check
-cargo clippy --workspace --all-targets --all-features -- -D warnings
-cargo test --workspace --all-features
+cargo clippy --all-targets --all-features -- -D warnings  # default-members = active crates
+cargo test --all-features
 cargo test -p brega-storage --test sync_substrate        # sync scenarios
 cargo test --release -p brega-uniffi --test perf_baseline -- --ignored --nocapture  # N-07 timings
 cargo build -p brega-core --target wasm32-unknown-unknown --no-default-features --features core
-cargo +1.95 check --workspace --all-features              # MSRV job
+cargo +1.95 check --all-features                          # MSRV job
+cargo clippy --workspace --all-targets --all-features -- -D warnings  # + dormant crates (non-gating)
 cargo xtask xcframework && (cd bindings/swift && swift test)   # Apple bindings (macOS)
 (cd apps/brega && xcodegen generate && xcodebuild test -project Brega.xcodeproj \
   -scheme Brega -destination 'platform=macOS' CODE_SIGN_IDENTITY=-)  # app
