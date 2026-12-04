@@ -237,7 +237,7 @@ impl core::fmt::Debug for PairingAcceptSession {
     clippy::significant_drop_tightening
 )]
 impl Workspace {
-    fn with_open_vault<T>(
+    pub(crate) fn with_open_vault<T>(
         &self,
         body: impl FnOnce(&OpenVault) -> Result<T, BregaError>,
     ) -> Result<T, BregaError> {

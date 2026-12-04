@@ -60,7 +60,9 @@ Code prefix and `tock-server.db` filenames keep the old name.
    columns from it. Older builds retain events of unknown **entity kinds** and
    replay them after upgrading (#251); decode with `wire::decode_batch_tolerant`
    and ingest with `sync::ingest_batch`. New synced tables go in
-   `sync/registry.rs`.
+   `sync/registry.rs`. The app syncs through `sync::transport` (ADR-023):
+   the platform moves sealed, opaque blobs in an ordered feed; the core keeps
+   the outbox and cursor and collects before each ingest.
 5. **Timestamps** are written only through `repo::format_timestamp` (fixed-width
    UTC, 9 fractional digits) so text `ORDER BY`/range queries are chronological.
 6. **Concurrent same-field edits converge**: each synced field is a

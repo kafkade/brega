@@ -60,4 +60,19 @@ pub enum Error {
     /// signature did not verify.
     #[error("event log integrity check failed")]
     EventLogIntegrity,
+
+    /// A sync blob is from a newer build (unknown envelope or wire
+    /// version). Nothing after it is applied until the app is updated.
+    #[error("sync data needs a newer version of brega")]
+    SyncFormatTooNew,
+
+    /// A sync blob failed authentication or could not be decoded. Nothing
+    /// after it is applied.
+    #[error("sync data could not be verified")]
+    SyncDataInvalid,
+
+    /// A local change is larger than a sync blob can hold, so it (and
+    /// everything after it) can't be sent.
+    #[error("a change is too large to sync")]
+    SyncChangeTooLarge,
 }

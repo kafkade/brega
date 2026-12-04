@@ -27,6 +27,7 @@ This directory contains Architecture Decision Records for the Brega project. Eac
 | [ADR-020](ADR-020-external-calendar-busy-time.md) | Read-only busy/free time from external calendars | Accepted |
 | [ADR-021](ADR-021-iphone-mac-first-product-direction.md) | iPhone + Mac first product direction (v1 re-baseline) | Accepted (supersedes ADR-014; amends ADR-003 conflict handling) |
 | [ADR-022](ADR-022-vault-format-v3.md) | Vault format v3 — SQLCipher package, key slots, iCloud Keychain key model | Accepted (amends ADR-013) |
+| [ADR-023](ADR-023-app-sync-transport-boundary.md) | App sync transport boundary — opaque blobs, ordered feed, outbox | Accepted |
 
 ## Categories
 
@@ -54,6 +55,7 @@ This directory contains Architecture Decision Records for the Brega project. Eac
 - ADR-003: Event-sourced sync with conflict resolution
 - ADR-016: Local→server adoption (identity model & binding state machine)
 - ADR-019: Server export/import round-trip (unblocks cross-server migration)
+- ADR-023: App sync transport boundary (opaque blobs, ordered feed, outbox)
 
 ### Domain Model
 

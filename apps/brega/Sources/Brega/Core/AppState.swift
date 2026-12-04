@@ -56,7 +56,22 @@ final class AppState {
     /// the session (e.g. completing a task that stopped its focus).
     func dataDidChange() {
         dataVersion &+= 1
+        sync?.localDataChanged()
         Task { await refreshFocus() }
+    }
+
+    // MARK: - Sync
+
+    /// Syncs this vault with the other devices; `nil` without a transport
+    /// (until CloudKit lands in #274).
+    let sync: SyncCoordinator?
+
+    /// Another device's changes were applied: reload what's on screen and
+    /// follow the focus session. Not a local change, so it doesn't sync again
+    /// (writes the focus refresh makes go out in the same round).
+    private func remoteDataDidChange() async {
+        dataVersion &+= 1
+        await refreshFocus()
     }
 
     // MARK: - Focus
@@ -84,6 +99,7 @@ final class AppState {
         focusAlertsDenied = await !alertCenter.authorize()
         let session = try await client.startFocus(taskId: taskId, cycles: cycles)
         dataVersion &+= 1
+        sync?.localDataChanged()
         // Arm the end alert before reporting the session started.
         await refreshFocus()
         return session
@@ -138,6 +154,8 @@ final class AppState {
             guard !Task.isCancelled, let self else { return }
             await self.refreshFocus()
             self.dataVersion &+= 1
+            // The core logged the interval: a local change.
+            self.sync?.localDataChanged()
         }
     }
 
@@ -149,6 +167,7 @@ final class AppState {
         try? await client.updateTimeZone()
         await refreshFocus()
         dataVersion &+= 1
+        sync?.syncSoon()
     }
 
     /// Open the editor for a new task, prefilled for the list being viewed.
@@ -214,14 +233,18 @@ final class AppState {
         keyStore: any VaultKeyStore = KeychainVaultKeyStore(),
         presence: any UserPresenceCheck = SystemUserPresenceCheck(),
         defaults: UserDefaults = .standard,
-        alertCenter: any FocusAlertCenter = SystemFocusAlertCenter()
+        alertCenter: any FocusAlertCenter = SystemFocusAlertCenter(),
+        syncTransport: (any SyncTransport)? = nil,
+        syncDebounce: Duration = .seconds(2)
     ) {
         self.vaultPath = vaultPath
         self.keyStore = keyStore
         self.presence = presence
         self.defaults = defaults
         self.alertCenter = alertCenter
+        self.sync = syncTransport.map { SyncCoordinator(transport: $0, debounce: syncDebounce) }
         refreshPhase()
+        sync?.onRemoteChanges = { [weak self] in await self?.remoteDataDidChange() }
     }
 
     /// Build the state for this launch. `-uiTesting` uses an in-memory key
@@ -495,6 +518,7 @@ final class AppState {
         if let live = client as? BregaCoreClient {
             Task { try? await live.lock() }
         }
+        sync?.stop()
         client = LockedCoreClient()
         workspace = nil
         pendingWorkspace = nil
@@ -568,6 +592,7 @@ final class AppState {
     private func enter(_ ws: BregaWorkspace) async {
         workspace = ws
         client = BregaCoreClient(workspace: ws)
+        sync?.start(ws)
         phase = .unlocked
         errorMessage = nil
         didExplicitlyLock = false
