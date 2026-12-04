@@ -56,7 +56,8 @@ struct HabitRow: View {
                         .contentTransition(.symbolEffect(.replace))
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(habit.doneToday ? "Done today" : "Not done today")
+                .accessibilityLabel(habit.title)
+                .accessibilityValue(habit.doneToday ? "Done today" : "Not done today")
                 .accessibilityHint(habit.doneToday ? "Undoes today." : "Marks the habit done today.")
                 .accessibilityIdentifier("habitToggle")
             }
