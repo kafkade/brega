@@ -174,6 +174,11 @@ impl Workspace {
     pub fn create_backup(&self, backup_path: String) -> Result<BregaBackupWritten, BregaError> {
         let guard = self.lock_vault()?;
         let vault = guard.as_ref().ok_or(BregaError::Locked)?;
+        // Capture uncollected edits as sync events first (they join the
+        // outbox), so the snapshot's journal matches its rows: a copy
+        // restored from it sends only later edits, which merge field by field
+        // with this device's (ADR-023).
+        brega_storage::sync::collect_local_changes(vault)?;
         let info = backup::create(vault, &PathBuf::from(backup_path))?;
         Ok(BregaBackupWritten {
             vault_id: info.vault_id.to_string(),

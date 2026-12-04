@@ -30,6 +30,7 @@ mod convert;
 mod error;
 mod lifecycle;
 mod planning;
+mod sync_transport;
 mod tracking;
 mod types;
 mod workspace;
@@ -50,6 +51,7 @@ pub use planning::{
     BregaAreaReview, BregaReviewWeek, BregaWeeklyReview, format_duration_minutes,
     parse_duration_minutes,
 };
+pub use sync_transport::{BregaSyncBlob, BregaSyncOutbound, BregaSyncPushMark};
 pub use tracking::{BregaAreaTime, BregaTaskTime, BregaTimeTotals, BregaTimeWindow};
 pub use types::*;
 pub use workspace::{

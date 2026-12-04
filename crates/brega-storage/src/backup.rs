@@ -483,6 +483,7 @@ fn restore_inner(
             // sync MUST pull + ingest remote history before pushing any local
             // diffs synthesized from the restored snapshot.
             crate::sync::set_pending_reconcile(&v)?;
+            crate::sync::transport::reset_for_clone(&v)?;
             v.lock();
             tracing::info!(%vault_id, "clone restore complete (fresh identity, local-only)");
             Ok(RestoreOutcome {

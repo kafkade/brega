@@ -294,6 +294,33 @@ public final class BregaWorkspace: @unchecked Sendable {
         try await perform { try $0.syncResolveConflict(id: id) }
     }
 
+    // MARK: - Sync transport (#242)
+
+    /// The transport cursor after the last applied page; `nil` before the
+    /// first pull.
+    public func syncCursor() async throws -> Data? {
+        try await perform { try $0.syncCursor() }
+    }
+
+    /// Apply a pulled page of opaque blobs and store `cursor`. Local edits
+    /// are captured first; nothing is skipped (a bad blob fails the page).
+    public func applySyncPulled(
+        _ blobs: [Data], cursor: Data, hasMore: Bool
+    ) async throws -> BregaSyncIngestSummary {
+        try await perform { try $0.syncApplyPulled(blobs: blobs, cursor: cursor, more: hasMore) }
+    }
+
+    /// Up to `maxBlobs` blobs of pending changes, in push order. Pass
+    /// `collect: true` on the first call of a round.
+    public func syncOutbound(collect: Bool, maxBlobs: UInt32) async throws -> BregaSyncOutbound {
+        try await perform { try $0.syncOutbound(collect: collect, maxBlobs: maxBlobs) }
+    }
+
+    /// Record that the transport stored a blob.
+    public func markSyncPushed(_ mark: BregaSyncPushMark) async throws {
+        try await perform { try $0.syncMarkPushed(mark: mark) }
+    }
+
     /// Start the inviter side of a device-pairing handshake.
     public func beginPairingInvite(serverURL: String) async throws -> BregaPairingInviteSession {
         let handle = try await perform {

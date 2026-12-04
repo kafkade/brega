@@ -14,6 +14,7 @@
 mod registry;
 mod row;
 mod state;
+pub mod transport;
 
 use std::collections::{HashMap, HashSet};
 
@@ -597,8 +598,10 @@ fn replay_retained_events(vault: &OpenVault) -> Result<IngestSummary, Error> {
         after = last;
         for (_, id, frame) in rows {
             let outcome = crate::repo::in_savepoint(conn, || {
-                let events =
-                    brega_sync::wire::decode_batch(&frame).map_err(|_| Error::EventLogIntegrity)?;
+                // Retained frames were stored by this vault, so they're
+                // decoded without the untrusted-peer frame cap.
+                let events = brega_sync::wire::decode_authenticated_batch(&frame)
+                    .map_err(|_| Error::EventLogIntegrity)?;
                 let applied = ingest_known(vault, &events)?;
                 delete_retained(conn, &id)?;
                 Ok(applied)

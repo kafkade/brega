@@ -105,7 +105,8 @@ fn retitle(title: String) -> BregaTaskPatch {
 
 /// Build the fixture; returns the open workspace and the sid of an open
 /// task.
-fn fixture(path: &str) -> (Arc<Workspace>, u32) {
+/// The workspace, a task sid to open, and the vault key.
+fn fixture(path: &str) -> (Arc<Workspace>, u32, Vec<u8>) {
     let created = create_vault(path.into(), Some("fixture".into())).expect("create");
     let key = created.vault_key.clone();
     let ws = created.workspace;
@@ -176,7 +177,7 @@ fn fixture(path: &str) -> (Arc<Workspace>, u32) {
             }
         }
     }
-    let ws = open_vault_with_key(path.into(), key).expect("reopen");
+    let ws = open_vault_with_key(path.into(), key.clone()).expect("reopen");
 
     // Sync events: everything created so far, then rounds of edits.
     let mut events = ws.sync_collect_local_changes().expect("collect").len();
@@ -193,7 +194,7 @@ fn fixture(path: &str) -> (Arc<Workspace>, u32) {
         "fixture: {TASKS} tasks, {AREAS} areas, {TIMERS} timers, \
          {HABITS} habits x {HABIT_DAYS} days, {events} events"
     );
-    (ws, sids[2])
+    (ws, sids[2], key)
 }
 
 fn rfc(t: OffsetDateTime) -> String {
@@ -228,7 +229,7 @@ fn core_calls_fit_the_responsiveness_budget() {
         .to_string_lossy()
         .to_string();
     let built = Instant::now();
-    let (ws, open_sid) = fixture(&path);
+    let (ws, open_sid, key) = fixture(&path);
     eprintln!("fixture built in {:.1?}", built.elapsed());
 
     let now = OffsetDateTime::now_utc();
@@ -344,4 +345,88 @@ fn core_calls_fit_the_responsiveness_budget() {
         over.is_empty(),
         "over the {CORE_BUDGET:?} core budget: {over:?}"
     );
+
+    sync_calls_fit_the_budget(&ws, open_sid, &key, dir.path());
+}
+
+/// Sync (#242) runs in the background but holds the vault, so an action can
+/// wait for the sync call in progress: each call must fit the whole 100 ms
+/// action budget.
+fn sync_calls_fit_the_budget(ws: &Arc<Workspace>, sid: u32, key: &[u8], dir: &std::path::Path) {
+    const SYNC_BUDGET: Duration = Duration::from_millis(100);
+    const BLOBS_PER_CALL: u32 = 8;
+    /// Push the whole outbox; the slowest call.
+    fn drain(ws: &Workspace) -> (usize, Duration) {
+        let (mut blobs, mut slowest, mut collect) = (0, Duration::ZERO, true);
+        loop {
+            let start = Instant::now();
+            let out = ws.sync_outbound(collect, BLOBS_PER_CALL).unwrap();
+            slowest = slowest.max(start.elapsed());
+            collect = false;
+            for b in &out.blobs {
+                ws.sync_mark_pushed(b.mark).unwrap();
+            }
+            blobs += out.blobs.len();
+            if !out.more {
+                return (blobs, slowest);
+            }
+        }
+    }
+
+    // The fixture wrote rows directly since its last collect; reported, not
+    // budgeted (a one-off catch-up, as after an upgrade).
+    let start = Instant::now();
+    let collected = ws.sync_collect_local_changes().unwrap().len();
+    eprintln!(
+        "\ncatch-up collect: {collected} events in {:.1?}",
+        start.elapsed()
+    );
+    let (blobs, first_drain) = drain(ws);
+    eprintln!("initial outbox: {blobs} blobs, slowest call {first_drain:.1?}");
+
+    // A second device (a restored copy) that has caught up.
+    let bak = dir.join("perf.bregabak").to_string_lossy().to_string();
+    ws.create_backup(bak.clone()).unwrap();
+    let other = dir.join("other.bregavault").to_string_lossy().to_string();
+    let b = brega_uniffi::restore_backup_with_key(bak, other, key.to_vec())
+        .unwrap()
+        .workspace;
+    b.sync_apply_pulled(Vec::new(), b"0".to_vec(), false)
+        .unwrap();
+    let (_, relay) = drain(&b);
+    let b_sid = b.list_tasks().unwrap()[0].sid;
+
+    let runs = 21;
+    let mut n = 0;
+    let outbound = time(runs, || {
+        n += 1;
+        ws.modify_task(sid, retitle(format!("Synced {n}"))).unwrap();
+        let out = ws.sync_outbound(true, BLOBS_PER_CALL).unwrap();
+        ws.sync_mark_pushed(out.blobs.last().unwrap().mark).unwrap();
+    });
+    let mut apply = Vec::new();
+    for i in 0..runs {
+        b.modify_task(b_sid, retitle(format!("Remote {i}")))
+            .unwrap();
+        let out = b.sync_outbound(true, BLOBS_PER_CALL).unwrap();
+        b.sync_mark_pushed(out.blobs.last().unwrap().mark).unwrap();
+        let blobs: Vec<Vec<u8>> = out.blobs.into_iter().map(|b| b.data).collect();
+        let start = Instant::now();
+        ws.sync_apply_pulled(blobs, i.to_be_bytes().to_vec(), false)
+            .unwrap();
+        apply.push(start.elapsed());
+    }
+    apply.sort();
+    let rows = [
+        ("outbox drain, slowest call", (first_drain, first_drain)),
+        ("restored copy relay, slowest call", (relay, relay)),
+        ("outbound after an edit (collect)", outbound),
+        ("apply a pulled change", (apply[runs / 2], apply[runs - 1])),
+    ];
+    eprintln!("\n{:<42} {:>9} {:>9}", "sync call", "median", "max");
+    for (name, (median, max)) in &rows {
+        eprintln!("{name:<42} {:>7.1}ms {:>7.1}ms", ms(*median), ms(*max));
+    }
+    let over: Vec<_> = rows.iter().filter(|(_, (m, _))| *m > SYNC_BUDGET).collect();
+    assert!(over.is_empty(), "over the {SYNC_BUDGET:?} budget: {over:?}");
 }

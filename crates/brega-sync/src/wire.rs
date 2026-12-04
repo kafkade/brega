@@ -134,6 +134,38 @@ pub fn decode_batch(bytes: &[u8]) -> Result<Vec<SignedEvent>, Error> {
 /// Returns [`Error::WireFormat`] on any structural or length violation
 /// other than an unknown entity kind.
 pub fn decode_batch_tolerant(bytes: &[u8]) -> Result<DecodedBatch, Error> {
+    decode_with_frame_cap(bytes, MAX_EVENT_FRAME_BYTES)
+}
+
+/// Decode a batch that was authenticated before decoding (opened from a
+/// sealed sync blob, or kept in the local vault), tolerating unknown entity
+/// kinds like [`decode_batch_tolerant`].
+///
+/// The per-event cap ([`MAX_EVENT_FRAME_BYTES`]) guards against untrusted
+/// peers; an authenticated batch came from a device holding the Vault Key,
+/// so a single large event (e.g. long task notes) is limited only by
+/// [`MAX_BATCH_BYTES`].
+///
+/// # Errors
+/// As [`decode_batch_tolerant`], except for the per-event size cap.
+pub fn decode_authenticated_batch_tolerant(bytes: &[u8]) -> Result<DecodedBatch, Error> {
+    decode_with_frame_cap(bytes, u32::try_from(MAX_BATCH_BYTES).unwrap_or(u32::MAX))
+}
+
+/// [`decode_authenticated_batch_tolerant`], rejecting unknown entity kinds.
+///
+/// # Errors
+/// As [`decode_batch`], except for the per-event size cap.
+pub fn decode_authenticated_batch(bytes: &[u8]) -> Result<Vec<SignedEvent>, Error> {
+    let batch = decode_authenticated_batch_tolerant(bytes)?;
+    if batch.retained.is_empty() {
+        Ok(batch.events)
+    } else {
+        Err(Error::WireFormat("unknown entity kind"))
+    }
+}
+
+fn decode_with_frame_cap(bytes: &[u8], frame_cap: u32) -> Result<DecodedBatch, Error> {
     if bytes.len() > MAX_BATCH_BYTES {
         return Err(Error::WireFormat("batch exceeds MAX_BATCH_BYTES"));
     }
@@ -168,7 +200,7 @@ pub fn decode_batch_tolerant(bytes: &[u8]) -> Result<DecodedBatch, Error> {
                 .try_into()
                 .map_err(|_| Error::WireFormat("frame_len parse"))?,
         );
-        if frame_len > MAX_EVENT_FRAME_BYTES {
+        if frame_len > frame_cap {
             return Err(Error::WireFormat(
                 "event frame exceeds MAX_EVENT_FRAME_BYTES",
             ));
@@ -179,7 +211,7 @@ pub fn decode_batch_tolerant(bytes: &[u8]) -> Result<DecodedBatch, Error> {
             return Err(Error::WireFormat("truncated event frame"));
         }
         let frame = &bytes[cursor..cursor + frame_len_usize];
-        match decode_event_frame(frame)? {
+        match decode_event_frame(frame, frame_cap)? {
             Frame::Known(se) => out.events.push(*se),
             Frame::UnknownKind { event_id, kind } => out.retained.push(RetainedEvent {
                 event_id,
@@ -335,8 +367,9 @@ fn encode_event_frame(se: &SignedEvent) -> Vec<u8> {
     buf
 }
 
-fn decode_event_frame(bytes: &[u8]) -> Result<Frame, Error> {
-    let mut c = Cursor::new(bytes);
+/// `lp_cap` bounds each length-prefixed field; the frame's own cap.
+fn decode_event_frame(bytes: &[u8], lp_cap: u32) -> Result<Frame, Error> {
+    let mut c = Cursor::new(bytes, lp_cap);
 
     let id = c.read_uuid()?;
     let device_id = DeviceId::from_bytes(c.read_fixed::<16>()?);
@@ -448,14 +481,17 @@ fn write_lp_bytes(buf: &mut Vec<u8>, b: &[u8]) {
 struct Cursor<'a> {
     data: &'a [u8],
     pos: usize,
+    /// Cap on any length-prefixed field (the frame's own cap).
+    lp_cap: u32,
 }
 
-/// Max length-prefixed blob/string: 256 KiB.
-const MAX_LP_LEN: u32 = 262_144;
-
 impl<'a> Cursor<'a> {
-    const fn new(data: &'a [u8]) -> Self {
-        Self { data, pos: 0 }
+    const fn new(data: &'a [u8], lp_cap: u32) -> Self {
+        Self {
+            data,
+            pos: 0,
+            lp_cap,
+        }
     }
 
     const fn remaining(&self) -> usize {
@@ -503,7 +539,7 @@ impl<'a> Cursor<'a> {
 
     fn read_lp_bytes(&mut self) -> Result<Vec<u8>, Error> {
         let len = self.read_u32()?;
-        if len > MAX_LP_LEN {
+        if len > self.lp_cap {
             return Err(Error::WireFormat("length-prefixed blob too large"));
         }
         Ok(self.read_bytes(len as usize)?.to_vec())

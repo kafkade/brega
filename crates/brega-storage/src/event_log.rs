@@ -233,6 +233,75 @@ pub(crate) fn event_exists(conn: &Connection, id: Uuid) -> Result<bool, Error> {
     Ok(found.is_some())
 }
 
+const SIGNED_EVENT_COLUMNS: &str = "id, device_id, lamport, vector_clock, parent_event_id,
+     entity_kind, entity_id, op_tag, op_sub_tag,
+     payload_ct, payload_nonce, payload_aad,
+     signature, signer, created_at";
+
+/// Up to `limit` events signed by `device_id` with a Lamport above `after`,
+/// in Lamport order, as stored (signed and encrypted).
+///
+/// # Errors
+/// [`Error::Sqlite`] or [`Error::EventLogIntegrity`] on decode failure.
+pub(crate) fn load_device_after(
+    conn: &Connection,
+    device_id: &[u8; 16],
+    after: u64,
+    limit: usize,
+) -> Result<Vec<SignedEvent>, Error> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {SIGNED_EVENT_COLUMNS} FROM events
+         WHERE device_id = ?1 AND lamport > ?2 ORDER BY lamport LIMIT ?3"
+    ))?;
+    let mut rows = stmt.query(params![
+        device_id.to_vec(),
+        i64::try_from(after).unwrap_or(i64::MAX),
+        i64::try_from(limit).unwrap_or(i64::MAX),
+    ])?;
+    let mut out = Vec::new();
+    while let Some(row) = rows.next()? {
+        out.push(row_to_signed_event(row)?);
+    }
+    Ok(out)
+}
+
+/// Up to `limit` events with `after < rowid <= until`, in rowid (insertion)
+/// order, with their rowids.
+///
+/// # Errors
+/// [`Error::Sqlite`] or [`Error::EventLogIntegrity`] on decode failure.
+pub(crate) fn load_rowid_range(
+    conn: &Connection,
+    after: u64,
+    until: u64,
+    limit: usize,
+) -> Result<Vec<(u64, SignedEvent)>, Error> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {SIGNED_EVENT_COLUMNS}, rowid FROM events
+         WHERE rowid > ?1 AND rowid <= ?2 ORDER BY rowid LIMIT ?3"
+    ))?;
+    let mut rows = stmt.query(params![
+        i64::try_from(after).unwrap_or(i64::MAX),
+        i64::try_from(until).unwrap_or(i64::MAX),
+        i64::try_from(limit).unwrap_or(i64::MAX),
+    ])?;
+    let mut out = Vec::new();
+    while let Some(row) = rows.next()? {
+        let rowid: i64 = row.get(15)?;
+        out.push((u64::try_from(rowid).unwrap_or(0), row_to_signed_event(row)?));
+    }
+    Ok(out)
+}
+
+/// Highest rowid in the event log (0 if empty).
+///
+/// # Errors
+/// [`Error::Sqlite`] on query failure.
+pub(crate) fn max_rowid(conn: &Connection) -> Result<u64, Error> {
+    let max: Option<i64> = conn.query_row("SELECT MAX(rowid) FROM events", [], |r| r.get(0))?;
+    Ok(max.and_then(|m| u64::try_from(m).ok()).unwrap_or(0))
+}
+
 /// Load the metadata (not payload plaintext) of an event by id.
 ///
 /// # Errors
