@@ -48,8 +48,11 @@ struct HabitDetailView: View {
                                 .font(.title)
                                 .bold()
                                 .monospacedDigit()
+                            // Not .caption2: it stays 11 pt from the smallest
+                            // text size up to the default, which Xcode 26's
+                            // audit reports as partial Dynamic Type support.
                             Text(habit.streakCurrent == 1 ? "day streak" : "days streak")
-                                .font(.caption2)
+                                .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
                     }
