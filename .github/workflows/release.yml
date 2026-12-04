@@ -18,10 +18,16 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
 
+# The CLI is dormant (docs/release-v1.md, #232): tags create a GitHub Release
+# with the changelog notes only. The `build` (CLI binaries) and `homebrew` jobs
+# are kept for reference but never run; to revive them, restore their `if:`
+# conditions and the `release` job's `needs: build` and artifact download.
+
 jobs:
+  # Dormant: CLI binaries.
   build:
     name: Build ${{ matrix.target }}
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: false
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -164,7 +170,6 @@ jobs:
 
   release:
     name: Create GitHub Release
-    needs: build
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
@@ -179,12 +184,6 @@ jobs:
             exit 1
           fi
           echo "✅ Tag $TAG_VERSION matches Cargo.toml"
-
-      - name: Download all artifacts
-        uses: actions/download-artifact@v8
-        with:
-          path: artifacts
-          merge-multiple: true
 
       - name: Extract release notes from CHANGELOG.md
         id: extract
@@ -210,10 +209,9 @@ jobs:
           gh release create "${{ github.ref_name }}" \
             --title "${{ github.ref_name }}" \
             --notes-file "$RUNNER_TEMP/release-notes.md" \
-            ${{ steps.prerelease.outputs.flag }} \
-            artifacts/*
+            ${{ steps.prerelease.outputs.flag }}
 
-  # ── Homebrew tap publishing ────────────────────────────────────────────────
+  # ── Homebrew tap publishing (dormant) ──────────────────────────────────────
   # Publishes a populated `Formula/brega.rb` to `kafkade/homebrew-tap` on each
   # tagged release, so `brew install kafkade/tap/brega` resolves the just-built
   # binaries. We do this here (not via cargo-dist) because this repo drives
@@ -226,7 +224,7 @@ jobs:
   homebrew:
     name: Publish Homebrew formula
     needs: release
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: false
     runs-on: ubuntu-latest
     steps:
       - name: Render and publish formula
@@ -328,7 +326,8 @@ jobs:
   # ── Crates.io publishing ───────────────────────────────────────────────────
   # Manual-only via workflow_dispatch.  Publishes crates in dependency order
   # with dry-run validation and crates.io index waits between each.
-  # Note: brega-server is AGPL-3.0 and intentionally excluded.
+  # Only active crates: dormant ones are `publish = false` (#232), and
+  # brega-server is AGPL-3.0.
   publish:
     name: Publish to crates.io
     if: github.event_name == 'workflow_dispatch' && inputs.publish_crates
@@ -374,12 +373,8 @@ jobs:
           }
 
           # Publish order follows the dependency graph (leaves first).
-          # brega-server is AGPL-3.0 — excluded from crates.io publishing.
           publish_crate brega-crypto
           publish_crate brega-core
           publish_crate brega-parse
-          publish_crate brega-storage
           publish_crate brega-sync
-          publish_crate brega-import
-          publish_crate brega-export
-          publish_crate brega-cli
+          publish_crate brega-storage

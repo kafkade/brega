@@ -1,17 +1,23 @@
 # Distribution channels for brega
 
-This directory documents how `brega-cli` reaches end users. Foundation
-phase: configuration is in place; not all channels are live yet.
+This directory documents how `brega-cli` reaches end users.
+
+> **Dormant** (#232, [release-v1.md](../release-v1.md)): the CLI is not part
+> of the v1 release. Tagged releases create a GitHub Release with changelog
+> notes only: the `build` (CLI binaries, signing) and `homebrew` jobs in
+> `release.yml` are disabled (`if: false`), and CI no longer runs
+> `cargo dist plan`. The rest of this page describes those paths as they
+> worked through 0.5.0, for when they're revived.
 
 ## Channels
 
 | Channel         | Config                                               | Status                                                                    |
 |-----------------|------------------------------------------------------|---------------------------------------------------------------------------|
-| GitHub Releases | [`release.yml`](../../.github/workflows/release.yml) | **Live** — cargo-dist for Linux, macOS, Windows; shell + PS installers.   |
-| `cargo-dist`    | [`dist-workspace.toml`](../../dist-workspace.toml)   | **Active** — drives `release.yml` and validated in CI via `dist plan`.    |
-| Homebrew tap    | [`homebrew/brega.rb`](homebrew/brega.rb)               | **Wired** — `release.yml` publishes `Formula/brega.rb` per tag; needs the tap repo + `HOMEBREW_TAP_TOKEN` (below). |
+| GitHub Releases | [`release.yml`](../../.github/workflows/release.yml) | **Dormant** — notes only; CLI binary jobs disabled.                      |
+| `cargo-dist`    | [`dist-workspace.toml`](../../dist-workspace.toml)   | **Dormant** — config kept; no longer validated in CI.                    |
+| Homebrew tap    | [`homebrew/brega.rb`](homebrew/brega.rb)               | **Dormant** — `homebrew` job disabled; the tap stays at 0.5.0.         |
 | Nix flake       | [`../../flake.nix`](../../flake.nix)                 | **Dev shell live**; packaging **deferred for 1.0** (decision below).      |
-| crates.io       | [`release.yml`](../../.github/workflows/release.yml) | **Deferred for 1.0** (decision below); manual `workflow_dispatch` path exists. |
+| crates.io       | [`release.yml`](../../.github/workflows/release.yml) | **Deferred for 1.0** (decision below); manual `workflow_dispatch` path publishes only the active library crates. |
 
 ## macOS code signing & notarization
 

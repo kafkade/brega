@@ -1,5 +1,8 @@
 # cargo-dist configuration for brega.
 #
+# DORMANT (#232): the CLI is not part of v1, `brega-cli` is `publish = false`,
+# and CI no longer runs `cargo dist plan`. Kept for when CLI releases return.
+#
 # Drives `cargo dist` release artifacts (CLI installers + tarballs/zips).
 # Foundation-phase: config exists and is validated in CI via
 # `cargo dist plan`, but the release workflow still uses the hand-written

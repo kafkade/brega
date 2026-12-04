@@ -8,6 +8,8 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 authors.workspace = true
+# Dormant (see DORMANT.md): not published.
+publish = false
 
 [lib]
 name = "brega_wasm"
