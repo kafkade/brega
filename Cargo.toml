@@ -129,7 +129,7 @@ keyring = { version = "3", features = [
     "async-io",
 ] }
 qrcode = "0.15"
-printpdf = "0.12"
+printpdf = "0.13"
 # No-echo password entry for the CLI first-run onboarding gate (#198).
 rpassword = "7"
 
