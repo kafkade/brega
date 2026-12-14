@@ -300,4 +300,5 @@ private struct FailingKeyStore: VaultKeyStore {
     func loadDeviceKey(vaultId: String, reason: String) throws -> Data { throw VaultKeyError.notFound }
     func loadSyncedKey(vaultId: String) throws -> Data { throw VaultKeyError.notFound }
     func delete(vaultId: String) {}
+    func listSyncedVaultIds() -> [String] { [] }
 }

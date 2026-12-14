@@ -50,6 +50,26 @@ open Brega.xcodeproj   # first build from Xcode registers this Mac with the team
 
 Simulator builds don't need a team.
 
+## iCloud sync
+
+Sync between devices goes through the owner's private iCloud
+([ADR-024](../../docs/adr/ADR-024-icloud-sync-records.md), spec
+[001](../../specs/001-icloud-sync/spec.md)). It is opt-in when generating the
+project, because iCloud entitlements need a paid team's provisioning
+profile and an unsigned build that has them doesn't launch on macOS:
+
+```sh
+BREGA_ICLOUD=YES BREGA_DEVELOPMENT_TEAM=<team ID> xcodegen generate
+```
+
+That includes [`icloud.yml`](icloud.yml): the CloudKit and push
+entitlements, the iOS `remote-notification` background mode, and the
+`BREGA_ICLOUD` compilation condition. Without it (CI, contributors) the app
+builds as before and has no sync. The CloudKit adapter itself waits for the
+Apple Developer Program (#249); until then the sync logic runs against an
+in-memory zone in tests, and debug builds launched with
+`-uiTesting -uiTestingICloud` use one too.
+
 ## Layout
 
 | Path | Contents |
@@ -57,8 +77,9 @@ Simulator builds don't need a team.
 | `Sources/Brega/App` | App entry point |
 | `Sources/Brega/Core` | App state and unlock flow, `CoreClient` over `BregaSwift`, `VaultKeyStore` (Keychain), biometrics |
 | `Sources/Brega/Features`, `Navigation`, `Components`, `Theme` | Screens and shared views |
-| `Tests/BregaTests` | Unit tests: unlock flow, tasks and areas through the Rust core, list rules, Keychain store |
-| `Tests/BregaUITests` | UI tests (iOS Simulator): onboarding and recovery-code confirmation, adding and completing a task |
+| `Sources/Brega/Core/Sync` | Sync loop (`SyncCoordinator`), the iCloud feed layout over a `SyncDatabase` (`CloudKitSyncTransport`, `VaultDirectory`), and the in-memory zone for tests |
+| `Tests/BregaTests` | Unit tests: unlock flow, tasks and areas through the Rust core, list rules, Keychain store, sync, joining and recovering from iCloud |
+| `Tests/BregaUITests` | UI tests (iOS Simulator): onboarding and recovery-code confirmation, adding and completing a task, sync status in Settings |
 
 The simulator slice of the Rust core is arm64 only, so simulator builds
 exclude x86_64.

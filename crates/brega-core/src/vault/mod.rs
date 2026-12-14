@@ -24,9 +24,14 @@
 pub mod header;
 pub mod keys;
 pub mod recovery;
+pub mod sealed_header;
 
 pub use header::{
     Argon2HeaderParams, FORMAT_VERSION, MAGIC, MIN_COMPAT_VERSION, RecoveryWrap, VaultHeader,
 };
 pub use keys::{KeyHierarchy, VaultKey, generate_vault_key};
 pub use recovery::RecoveryCode;
+pub use sealed_header::{
+    open_header_with_code, open_header_with_key, seal_header_with_code, seal_header_with_key,
+    vault_tag,
+};

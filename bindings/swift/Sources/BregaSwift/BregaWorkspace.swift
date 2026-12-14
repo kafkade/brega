@@ -199,6 +199,49 @@ public final class BregaWorkspace: @unchecked Sendable {
         return (BregaWorkspace(handle: result.workspace, path: path), result.vaultKey)
     }
 
+    // MARK: - iCloud vault (ADR-024)
+
+    /// The id of the vault whose sealed `header-k` this Vault Key opens.
+    /// Throws ``BregaError/InvalidCredentials`` if it doesn't open it.
+    public static func sealedHeaderVaultId(sealedHeaderK: Data, vaultKey: Data) async throws -> String {
+        try await performStatic {
+            try BregaFFI.sealedHeaderVaultId(sealedHeaderK: sealedHeaderK, vaultKey: vaultKey)
+        }
+    }
+
+    /// Join the vault in iCloud as a new device at `path` (which must not
+    /// exist) with the synced Vault Key. The vault starts empty and pushes
+    /// nothing until it has pulled the whole feed.
+    public static func join(
+        path: String,
+        sealedHeaderK: Data,
+        vaultKey: Data,
+        deviceLabel: String? = nil
+    ) async throws -> BregaWorkspace {
+        let handle = try await performStatic {
+            try BregaFFI.joinVaultWithKey(
+                path: path, sealedHeaderK: sealedHeaderK, vaultKey: vaultKey, deviceLabel: deviceLabel
+            )
+        }
+        return BregaWorkspace(handle: handle, path: path)
+    }
+
+    /// Join the vault in iCloud at `path` with its recovery code (no synced
+    /// key), returning the Vault Key to store in this device's Keychain.
+    public static func join(
+        path: String,
+        sealedHeaderR: Data,
+        recoveryCode: String,
+        deviceLabel: String? = nil
+    ) async throws -> (workspace: BregaWorkspace, vaultKey: Data) {
+        let result = try await performStatic {
+            try BregaFFI.joinVaultWithCode(
+                path: path, sealedHeaderR: sealedHeaderR, recoveryCode: recoveryCode, deviceLabel: deviceLabel
+            )
+        }
+        return (BregaWorkspace(handle: result.workspace, path: path), result.vaultKey)
+    }
+
     /// Read a backup file's vault id and date without unlocking it (not
     /// authenticated: only for choosing a key and showing the user).
     public static func backupSummary(path: String) async throws -> BregaBackupSummary {
@@ -243,6 +286,29 @@ public final class BregaWorkspace: @unchecked Sendable {
     /// returned code to the user once.
     public func resetRecoveryCode() async throws -> String {
         try await perform { try $0.resetRecoveryCode() }
+    }
+
+    /// Seal this vault's header for iCloud with its current recovery code
+    /// (`header-r`) and its Vault Key (`header-k`). Throws
+    /// ``BregaError/InvalidCredentials`` if the code isn't this vault's.
+    public func sealICloudHeaders(recoveryCode: String) async throws -> BregaSealedHeaders {
+        try await perform { try $0.sealIcloudHeaders(recoveryCode: recoveryCode) }
+    }
+
+    /// This vault's header sealed under its Vault Key only (`header-k`).
+    public func sealICloudHeaderKey() async throws -> Data {
+        try await perform { try $0.sealIcloudHeaderKey() }
+    }
+
+    /// Adopt the recovery slot from another device's `header-k` after it
+    /// reset the code. Returns whether this vault's slot changed.
+    public func adoptHeader(_ sealedHeaderK: Data) async throws -> Bool {
+        try await perform { try $0.adoptHeader(sealedHeaderK: sealedHeaderK) }
+    }
+
+    /// An opaque 16-byte tag for this vault, to tell whether iCloud holds it.
+    public func vaultTag() async throws -> Data {
+        try await perform { try $0.vaultTag() }
     }
 
     /// Lock the workspace, zeroing key material.
@@ -314,6 +380,13 @@ public final class BregaWorkspace: @unchecked Sendable {
     /// `collect: true` on the first call of a round.
     public func syncOutbound(collect: Bool, maxBlobs: UInt32) async throws -> BregaSyncOutbound {
         try await perform { try $0.syncOutbound(collect: collect, maxBlobs: maxBlobs) }
+    }
+
+    /// Start over against a feed that doesn't hold this vault's history
+    /// (deleted, recreated, or just claimed): relay every event and pull the
+    /// whole feed before pushing.
+    public func resetSyncFeed() async throws {
+        try await perform { try $0.syncFeedReset() }
     }
 
     /// Record that the transport stored a blob.

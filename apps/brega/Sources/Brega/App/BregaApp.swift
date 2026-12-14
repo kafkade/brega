@@ -8,6 +8,12 @@ import UserNotifications
 /// `VaultSetupView`.
 @main
 struct BregaApp: App {
+    #if os(macOS)
+    @NSApplicationDelegateAdaptor(BregaAppDelegate.self) private var appDelegate
+    #else
+    @UIApplicationDelegateAdaptor(BregaAppDelegate.self) private var appDelegate
+    #endif
+
     init() {
         // Focus alerts show as banners while the app is in front too.
         UNUserNotificationCenter.current().delegate = FocusAlertPresenter.shared
@@ -52,6 +58,16 @@ private struct RootSceneView: View {
         }
         .environment(appState)
         .tint(BregaTheme.Colors.accent)
+        .sheet(isPresented: Binding(
+            get: { appState.phase == .unlocked && appState.vaultConflict != nil },
+            set: { _ in }
+        )) {
+            VaultConflictView().environment(appState)
+        }
+        // Another device changed the vault in iCloud (D2).
+        .onReceive(NotificationCenter.default.publisher(for: .bregaICloudChanged)) { _ in
+            appState.iCloudDidChange()
+        }
         .onOpenURL { url in
             handleDeepLink(url)
         }
@@ -102,3 +118,32 @@ private struct RootSceneView: View {
         }
     }
 }
+
+extension Notification.Name {
+    /// A silent push from the vault's iCloud zone (spec 001 D2).
+    static let bregaICloudChanged = Notification.Name("bregaICloudChanged")
+}
+
+/// Receives silent pushes from the vault's iCloud zone and passes them on;
+/// each window's `AppState` syncs if it is unlocked. Registration for remote
+/// notifications happens only in iCloud builds (`BREGA_ICLOUD`).
+#if os(macOS)
+final class BregaAppDelegate: NSObject, NSApplicationDelegate {
+    func application(_ application: NSApplication, didReceiveRemoteNotification userInfo: [String: Any]) {
+        NotificationCenter.default.post(name: .bregaICloudChanged, object: nil)
+    }
+}
+#else
+final class BregaAppDelegate: NSObject, UIApplicationDelegate {
+    func application(
+        _ application: UIApplication,
+        didReceiveRemoteNotification userInfo: [AnyHashable: Any]
+    ) async -> UIBackgroundFetchResult {
+        await MainActor.run {
+            NotificationCenter.default.post(name: .bregaICloudChanged, object: nil)
+        }
+        // Nothing syncs in the background; the app syncs if it is open.
+        return .noData
+    }
+}
+#endif

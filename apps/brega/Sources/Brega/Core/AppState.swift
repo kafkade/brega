@@ -1,3 +1,4 @@
+import CryptoKit
 import SwiftUI
 import BregaSwift
 
@@ -63,8 +64,12 @@ final class AppState {
     // MARK: - Sync
 
     /// Syncs this vault with the other devices; `nil` without a transport
-    /// (until CloudKit lands in #274).
+    /// (unsigned builds have no iCloud; see `apps/brega/README.md`).
     let sync: SyncCoordinator?
+    private let syncTransport: (any SyncTransport)?
+    /// The vault in iCloud (ADR-024); `nil` without iCloud.
+    private let directory: VaultDirectory?
+    private let syncDatabase: (any SyncDatabase)?
 
     /// Another device's changes were applied: reload what's on screen and
     /// follow the focus session. Not a local change, so it doesn't sync again
@@ -235,6 +240,7 @@ final class AppState {
         defaults: UserDefaults = .standard,
         alertCenter: any FocusAlertCenter = SystemFocusAlertCenter(),
         syncTransport: (any SyncTransport)? = nil,
+        syncDatabase: (any SyncDatabase)? = nil,
         syncDebounce: Duration = .seconds(2)
     ) {
         self.vaultPath = vaultPath
@@ -242,9 +248,20 @@ final class AppState {
         self.presence = presence
         self.defaults = defaults
         self.alertCenter = alertCenter
-        self.sync = syncTransport.map { SyncCoordinator(transport: $0, debounce: syncDebounce) }
+        self.syncDatabase = syncDatabase
+        self.directory = syncDatabase.map { VaultDirectory(database: $0) }
+        let transport = syncTransport ?? syncDatabase.map { CloudKitSyncTransport(database: $0) }
+        self.syncTransport = transport
+        self.sync = transport.map { SyncCoordinator(transport: $0, debounce: syncDebounce) }
+        // A join that didn't finish never became the vault (FR-005).
+        try? FileManager.default.removeItem(atPath: joiningPath)
         refreshPhase()
         sync?.onRemoteChanges = { [weak self] in await self?.remoteDataDidChange() }
+        if directory != nil {
+            sync?.beforeRound = { [weak self] ws in try await self?.checkICloudVault(ws) }
+            sync?.onFeedMissing = { [weak self] in try await self?.claimICloud() }
+            sync?.afterRound = { [weak self] ws in await self?.maintainICloudHeaders(ws) }
+        }
     }
 
     /// Build the state for this launch. `-uiTesting` uses an in-memory key
@@ -261,8 +278,18 @@ final class AppState {
             keyStore: InMemoryVaultKeyStore(),
             presence: FixedUserPresenceCheck(),
             defaults: UserDefaults(suiteName: "brega-ui-\(UUID().uuidString)") ?? .standard,
-            alertCenter: SilentFocusAlertCenter()
+            alertCenter: SilentFocusAlertCenter(),
+            syncDatabase: Self.uiTestingSyncDatabase()
         )
+    }
+
+    /// `-uiTestingICloud`: an empty in-memory iCloud zone (debug builds).
+    private static func uiTestingSyncDatabase() -> (any SyncDatabase)? {
+        #if DEBUG
+        ProcessInfo.processInfo.arguments.contains("-uiTestingICloud") ? InMemorySyncDatabase() : nil
+        #else
+        nil
+        #endif
     }
 
     private var vaultExists: Bool {
@@ -291,8 +318,20 @@ final class AppState {
 
     // MARK: - Create
 
-    /// Create a new vault, store its key, and show the recovery code.
-    func createVault() async {
+    /// Whether creating a vault needs confirmation: iCloud may already hold
+    /// one (it does, or it couldn't be checked) (FR-002).
+    var createNeedsConfirmation: Bool {
+        guard directory != nil else { return false }
+        return iCloudCheck != .empty
+    }
+
+    /// Create a new vault, store its key, and show the recovery code. With
+    /// iCloud, refuses unless iCloud holds no vault or the owner confirmed.
+    func createVault(confirmed: Bool = false) async {
+        guard confirmed || !createNeedsConfirmation else {
+            errorMessage = "Check iCloud for your vault first, or confirm creating a new one."
+            return
+        }
         await run {
             let created = try await BregaWorkspace.createVault(
                 path: vaultPath, deviceLabel: Self.deviceLabel
@@ -301,6 +340,7 @@ final class AppState {
             vaultId = id
             storeKey(created.vaultKey, vaultId: id)
             recoveryPending = true
+            await sealForICloud(created.workspace, code: created.recoveryCode)
             pendingWorkspace = created.workspace
             pendingRecoveryCode = created.recoveryCode
         }
@@ -332,6 +372,7 @@ final class AppState {
             // the next unlock issues a fresh code.
             recoveryPending = true
             let code = try await session.resetRecoveryCode()
+            await sealForICloud(session, code: code)
             // Don't reveal a code if the vault was locked meanwhile.
             guard phase == .unlocked, workspace === session else { return }
             pendingRecoveryCode = code
@@ -511,6 +552,315 @@ final class AppState {
         }
     }
 
+    // MARK: - iCloud vault (spec 001, ADR-024)
+
+    /// What first launch found in iCloud.
+    enum ICloudCheck: Equatable {
+        /// No iCloud in this build.
+        case unavailable
+        case checking
+        /// iCloud holds no vault: creating one is safe.
+        case empty
+        /// iCloud holds a vault. `joinableVaultId`: this device has its key
+        /// from iCloud Keychain, so it can join without the code.
+        case found(RemoteVault, joinableVaultId: String?)
+        case failed(String)
+    }
+
+    private(set) var iCloudCheck: ICloudCheck = .unavailable
+
+    /// iCloud holds a different vault than this device's (D4): the owner
+    /// chooses ``useICloudVault(code:)`` or ``keepLocalVault()``.
+    private(set) var vaultConflict: RemoteVault?
+    /// Replacing this vault needs the iCloud vault's recovery code: this
+    /// device doesn't have its key from iCloud Keychain.
+    private(set) var vaultConflictNeedsCode = false
+
+    /// Whether a device without the synced key can recover this vault from
+    /// iCloud with the recovery code (research R13). `nil` until known.
+    private(set) var iCloudRecoveryReady: Bool?
+
+    var hasICloud: Bool { directory != nil }
+
+    private var joiningPath: String { vaultPath + ".joining" }
+
+    /// Look for the vault in iCloud (first launch, no vault here).
+    func checkICloud() async {
+        guard let directory, phase == .welcome else { return }
+        iCloudCheck = .checking
+        do {
+            guard let remote = try await directory.remoteVault() else {
+                iCloudCheck = .empty
+                return
+            }
+            iCloudCheck = .found(remote, joinableVaultId: await syncedKey(opening: remote.headerK)?.id)
+        } catch {
+            iCloudCheck = .failed(SyncCoordinator.reason(for: error).message)
+        }
+    }
+
+    /// The synced key (iCloud Keychain) that opens `headerK`, read without a
+    /// prompt; the caller asks for user presence before using it.
+    private func syncedKey(opening headerK: Data?) async -> (id: String, key: Data)? {
+        guard let headerK else { return nil }
+        for id in keyStore.listSyncedVaultIds() {
+            guard let key = try? keyStore.loadSyncedKey(vaultId: id) else { continue }
+            let opened = try? await BregaWorkspace.sealedHeaderVaultId(sealedHeaderK: headerK, vaultKey: key)
+            if opened == id { return (id, key) }
+        }
+        return nil
+    }
+
+    /// Open the vault in iCloud on this device with the key from iCloud
+    /// Keychain, after a user-presence check (Story 1).
+    func joinICloudVault() async {
+        guard case .found(let remote, _) = iCloudCheck, let headerK = remote.headerK else { return }
+        await run {
+            guard let found = await syncedKey(opening: headerK) else {
+                throw ICloudJoinError.noSyncedKey
+            }
+            try await presence.authenticate(reason: "Open your brega vault from iCloud")
+            let ws = try await BregaWorkspace.join(
+                path: joiningPath, sealedHeaderK: headerK, vaultKey: found.key, deviceLabel: Self.deviceLabel
+            )
+            try await finishJoin(ws, key: found.key, vaultId: found.id)
+        }
+    }
+
+    /// Recover the vault in iCloud with its recovery code (Story 3).
+    func recoverFromICloud(code: String) async {
+        guard case .found(let remote, _) = iCloudCheck else { return }
+        await run {
+            guard let headerR = remote.headerR else { throw ICloudJoinError.recoveryNotSetUp }
+            let joined = try await BregaWorkspace.join(
+                path: joiningPath, sealedHeaderR: headerR, recoveryCode: code, deviceLabel: Self.deviceLabel
+            )
+            let id = try await BregaWorkspace.vaultInfo(path: joiningPath).vaultId
+            try await finishJoin(joined.workspace, key: joined.vaultKey, vaultId: id)
+        }
+    }
+
+    /// Pull the whole feed into the staging vault, then make it this
+    /// device's vault and open it. Until the rename nothing looks like a
+    /// vault here, so an interrupted join starts over (FR-005).
+    private func finishJoin(_ staged: BregaWorkspace, key: Data, vaultId id: String) async throws {
+        do {
+            try await pullEverything(into: staged)
+            try await staged.lock()
+            try FileManager.default.moveItem(atPath: joiningPath, toPath: vaultPath)
+        } catch {
+            try? await staged.lock()
+            try? FileManager.default.removeItem(atPath: joiningPath)
+            throw error
+        }
+        let ws = try await BregaWorkspace.open(path: vaultPath, vaultKey: key)
+        vaultId = id
+        storeKey(key, vaultId: id)
+        if let syncDatabase, let account = try? await syncDatabase.accountID() {
+            defaults.set(Self.hash(account), forKey: "icloudAccount:\(id)")
+        }
+        iCloudCheck = .unavailable
+        await enter(ws)
+    }
+
+    private func pullEverything(into ws: BregaWorkspace) async throws {
+        guard let syncTransport else { return }
+        var cursor = try await ws.syncCursor()
+        while true {
+            let page = try await syncTransport.pull(after: cursor)
+            if page.feedReset { throw SyncTransportError.busy }
+            _ = try await ws.applySyncPulled(page.blobs, cursor: page.cursor, hasMore: page.hasMore)
+            cursor = page.cursor
+            if !page.hasMore { return }
+        }
+    }
+
+    enum ICloudJoinError: LocalizedError {
+        case noSyncedKey
+        case recoveryNotSetUp
+
+        var errorDescription: String? {
+            switch self {
+            case .noSyncedKey:
+                "This device doesn't have the key from iCloud Keychain. Recover with your code instead."
+            case .recoveryNotSetUp:
+                "iCloud recovery isn't set up for this vault yet. Open it on a device that has it, or restore a backup."
+            }
+        }
+    }
+
+    /// A header sealed with the current recovery code, kept until uploaded
+    /// (ciphertext only).
+    private func pendingHeaderR(_ id: String) -> Data? {
+        defaults.data(forKey: "icloudHeaderR:\(id)")
+    }
+
+    /// Seal the header with a code just issued or entered, for upload.
+    private func sealForICloud(_ ws: BregaWorkspace, code: String) async {
+        guard directory != nil, let id = vaultId,
+              let sealed = try? await ws.sealICloudHeaders(recoveryCode: code)
+        else { return }
+        defaults.set(sealed.recovery, forKey: "icloudHeaderR:\(id)")
+        sync?.syncSoon()
+    }
+
+    /// Set up iCloud recovery for a vault created before iCloud sync: the
+    /// owner enters the current code once (research R13). Returns whether
+    /// the code was this vault's.
+    @discardableResult
+    func setUpICloudRecovery(code: String) async -> Bool {
+        guard let ws = workspace, let id = vaultId else { return false }
+        do {
+            let sealed = try await ws.sealICloudHeaders(recoveryCode: code)
+            defaults.set(sealed.recovery, forKey: "icloudHeaderR:\(id)")
+            errorMessage = nil
+            await sync?.syncNow()
+            return true
+        } catch {
+            errorMessage = Self.describe(error)
+            return false
+        }
+    }
+
+    /// Before a round: iCloud must hold this vault (or none yet), on the
+    /// account this vault syncs with.
+    private func checkICloudVault(_ ws: BregaWorkspace) async throws {
+        guard let directory, let syncDatabase, let id = vaultId else { return }
+        if isLocalOnly(id) { throw SyncPauseError(reason: .localOnly) }
+        let account = Self.hash(try await syncDatabase.accountID())
+        let key = "icloudAccount:\(id)"
+        if let known = defaults.string(forKey: key), known != account {
+            throw SyncPauseError(reason: .differentAccount)
+        }
+        guard let remote = try await directory.remoteVault() else { return }
+        guard remote.vaultTag == (try await ws.vaultTag()) else {
+            await setConflict(remote)
+            throw SyncPauseError(reason: .otherVault)
+        }
+        defaults.set(account, forKey: key)
+    }
+
+    /// No feed in iCloud: make it hold this vault (FR-015, T040).
+    private func claimICloud() async throws {
+        guard let directory, let syncDatabase, let ws = workspace, let id = vaultId else {
+            throw SyncTransportError.feedMissing
+        }
+        let tag = try await ws.vaultTag()
+        let headerK = try await ws.sealICloudHeaderKey()
+        switch try await directory.claim(tag: tag, headerR: pendingHeaderR(id), headerK: headerK) {
+        case .claimed:
+            defaults.set(Self.hash(try await syncDatabase.accountID()), forKey: "icloudAccount:\(id)")
+        case .otherVault(let remote):
+            await setConflict(remote)
+            throw SyncPauseError(reason: .otherVault)
+        }
+    }
+
+    /// After a round: upload a newly sealed `header-r`, or adopt a recovery
+    /// code reset on another device (FR-012).
+    private func maintainICloudHeaders(_ ws: BregaWorkspace) async {
+        guard let directory, let id = vaultId,
+              let remote = try? await directory.remoteVault()
+        else { return }
+        if let headerR = pendingHeaderR(id) {
+            guard let headerK = try? await ws.sealICloudHeaderKey(),
+                  (try? await directory.resealHeaders(headerR: headerR, headerK: headerK)) != nil
+            else { return }
+            defaults.removeObject(forKey: "icloudHeaderR:\(id)")
+            if let fresh = try? await directory.remoteVault() {
+                defaults.set(fresh.headerKTag, forKey: "icloudHeaderKTag:\(id)")
+            }
+            iCloudRecoveryReady = true
+            return
+        }
+        iCloudRecoveryReady = remote.headerR != nil
+        let seenKey = "icloudHeaderKTag:\(id)"
+        guard let tag = remote.headerKTag, let headerK = remote.headerK,
+              tag != defaults.string(forKey: seenKey)
+        else { return }
+        if (try? await ws.adoptHeader(headerK)) != nil {
+            defaults.set(tag, forKey: seenKey)
+        }
+    }
+
+    private func setConflict(_ remote: RemoteVault) async {
+        vaultConflictNeedsCode = await syncedKey(opening: remote.headerK) == nil
+        vaultConflict = remote
+    }
+
+    /// A change notification from iCloud (D2): sync now if unlocked.
+    /// Ignored while locked; nothing syncs then (FR-016).
+    func iCloudDidChange() {
+        guard phase == .unlocked else { return }
+        sync?.syncSoon()
+    }
+
+    private func isLocalOnly(_ id: String) -> Bool {
+        defaults.bool(forKey: "icloudLocalOnly:\(id)")
+    }
+
+    /// D4: keep this device's vault, local and unsynced.
+    func keepLocalVault() {
+        guard let id = vaultId else { return }
+        defaults.set(true, forKey: "icloudLocalOnly:\(id)")
+        vaultConflict = nil
+        sync?.pause(.localOnly)
+    }
+
+    /// D4: replace this device's vault with the one in iCloud. Call only
+    /// after the owner saved a backup of this vault (``makeBackup()`` then
+    /// ``backupSaved(_:saved:)`` with `saved: true`). Uses the synced key
+    /// when this device has it, otherwise `code`.
+    func useICloudVault(code: String?) async {
+        guard let directory, let session = workspace, lastBackupDate != nil else {
+            errorMessage = "Save a backup of this vault first."
+            return
+        }
+        await run {
+            guard let remote = try await directory.remoteVault() else { return }
+            let joined: (ws: BregaWorkspace, key: Data, id: String)
+            if let found = await syncedKey(opening: remote.headerK), let headerK = remote.headerK {
+                try await presence.authenticate(reason: "Open your brega vault from iCloud")
+                try? FileManager.default.removeItem(atPath: joiningPath)
+                let ws = try await BregaWorkspace.join(
+                    path: joiningPath, sealedHeaderK: headerK, vaultKey: found.key, deviceLabel: Self.deviceLabel
+                )
+                joined = (ws, found.key, found.id)
+            } else if let code, let headerR = remote.headerR {
+                try? FileManager.default.removeItem(atPath: joiningPath)
+                let result = try await BregaWorkspace.join(
+                    path: joiningPath, sealedHeaderR: headerR, recoveryCode: code, deviceLabel: Self.deviceLabel
+                )
+                joined = (result.workspace, result.vaultKey, try await BregaWorkspace.vaultInfo(path: joiningPath).vaultId)
+            } else {
+                throw remote.headerR == nil ? ICloudJoinError.recoveryNotSetUp : ICloudJoinError.noSyncedKey
+            }
+            // The iCloud vault opened; now retire this one (its backup is saved).
+            sync?.stop()
+            try await session.lock()
+            workspace = nil
+            client = LockedCoreClient()
+            let aside = vaultPath + ".replaced"
+            try? FileManager.default.removeItem(atPath: aside)
+            try FileManager.default.moveItem(atPath: vaultPath, toPath: aside)
+            do {
+                try await finishJoin(joined.ws, key: joined.key, vaultId: joined.id)
+            } catch {
+                // Put this vault back and return to the lock screen.
+                try? FileManager.default.moveItem(atPath: aside, toPath: vaultPath)
+                phase = .locked
+                refreshPhaseAfterLock()
+                throw error
+            }
+            try? FileManager.default.removeItem(atPath: aside)
+            vaultConflict = nil
+        }
+    }
+
+    private static func hash(_ account: String) -> String {
+        SHA256.hash(data: Data(account.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
     // MARK: - Lock
 
     func lock() {
@@ -519,6 +869,7 @@ final class AppState {
             Task { try? await live.lock() }
         }
         sync?.stop()
+        vaultConflict = nil
         client = LockedCoreClient()
         workspace = nil
         pendingWorkspace = nil
@@ -582,6 +933,7 @@ final class AppState {
         }
         do {
             let code = try await ws.resetRecoveryCode()
+            await sealForICloud(ws, code: code)
             pendingWorkspace = ws
             pendingRecoveryCode = code
         } catch {
@@ -593,6 +945,7 @@ final class AppState {
         workspace = ws
         client = BregaCoreClient(workspace: ws)
         sync?.start(ws)
+        if let id = vaultId, isLocalOnly(id) { sync?.pause(.localOnly) }
         phase = .unlocked
         errorMessage = nil
         didExplicitlyLock = false
@@ -617,6 +970,9 @@ final class AppState {
     }
 
     static func describe(_ error: Error) -> String {
+        if error is SyncDatabaseError || error is SyncTransportError || error is SyncPauseError {
+            return SyncCoordinator.reason(for: error).message
+        }
         if let e = error as? BregaError {
             switch e {
             case .InvalidCredentials:

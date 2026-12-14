@@ -28,6 +28,8 @@ protocol VaultKeyStore: Sendable {
     func loadSyncedKey(vaultId: String) throws -> Data
     /// Remove both copies of `vaultId`'s key.
     func delete(vaultId: String)
+    /// Vault ids with a synced copy (from iCloud Keychain). Never prompts.
+    func listSyncedVaultIds() -> [String]
 }
 
 /// Why reading or writing the vault key failed.
@@ -132,6 +134,27 @@ struct KeychainVaultKeyStore: VaultKeyStore {
     func delete(vaultId: String) {
         remove(account: deviceAccount(vaultId), synchronizable: false)
         remove(account: syncedAccount(vaultId), synchronizable: true)
+    }
+
+    func listSyncedVaultIds() -> [String] {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecUseDataProtectionKeychain as String: true,
+            kSecAttrSynchronizable as String: true,
+            kSecReturnAttributes as String: true,
+            kSecMatchLimit as String: kSecMatchLimitAll,
+        ]
+        var result: AnyObject?
+        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
+              let items = result as? [[String: Any]]
+        else { return [] }
+        return items.compactMap { item in
+            guard let account = item[kSecAttrAccount as String] as? String,
+                  account.hasPrefix("synced:")
+            else { return nil }
+            return String(account.dropFirst("synced:".count))
+        }
     }
 
     // MARK: - Internals
@@ -248,6 +271,11 @@ final class InMemoryVaultKeyStore: VaultKeyStore, @unchecked Sendable {
 
     /// All vault ids with a synced copy (tests).
     var syncedVaultIds: Set<String> { lock.withLock { Set(synced.keys) } }
+
+    func listSyncedVaultIds() -> [String] { lock.withLock { synced.keys.sorted() } }
+
+    /// Put a synced copy here, as iCloud Keychain would from another device.
+    func setSyncedKey(_ key: Data, vaultId: String) { lock.withLock { synced[vaultId] = key } }
 }
 
 /// Asks the user to prove presence (biometrics or device password).

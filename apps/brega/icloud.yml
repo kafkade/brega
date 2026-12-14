@@ -1,0 +1,15 @@
+# iCloud sync capability (spec 001, ADR-024). Included by project.yml only
+# when BREGA_ICLOUD=YES, together with BREGA_DEVELOPMENT_TEAM: iCloud
+# entitlements need a provisioning profile, and an unsigned build that has
+# them doesn't launch on macOS. Without it the app builds as before and has
+# no sync. The container identifier is confirmed by #249.
+targets:
+  Brega:
+    settings:
+      base:
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) BREGA_ICLOUD
+        CODE_SIGN_ENTITLEMENTS[sdk=iphone*]: Brega-iCloud.entitlements
+        CODE_SIGN_ENTITLEMENTS[sdk=macosx*]: Brega-iCloud-macOS.entitlements
+        # Silent pushes from the vault's zone (D2), merged into the generated
+        # Info.plist; handled only while the app is open and unlocked.
+        INFOPLIST_FILE[sdk=iphone*]: Brega-iCloud-Info.plist

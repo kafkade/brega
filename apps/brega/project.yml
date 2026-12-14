@@ -3,6 +3,11 @@
 # .xcodeproj is not committed. Build the Rust core first:
 # `cargo xtask xcframework` from the repository root.
 name: Brega
+# iCloud sync is opt-in: BREGA_ICLOUD=YES with BREGA_DEVELOPMENT_TEAM (see
+# icloud.yml and README.md).
+include:
+  - path: icloud.yml
+    enable: ${BREGA_ICLOUD}
 options:
   bundleIdPrefix: com.kafkade
   deploymentTarget:

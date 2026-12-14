@@ -88,6 +88,21 @@ body:
       label: Relevant log output
       description: Paste any relevant logs or error messages (never include vault contents or encryption keys)
       render: shell
+  - type: checkboxes
+    id: spec-triggers
+    attributes:
+      label: Needs a spec?
+      description: >-
+        Tick any the fix is likely to need; leave all clear if unsure. Any tick
+        means the fix needs a Spec Kit feature in specs/ (see "Spec-Driven
+        Workflow" in AGENTS.md), and triage adds the spec label.
+      options:
+        - label: Changes persisted data or formats (migrations, vault header, backup, sync wire or envelope)
+        - label: Touches encryption, keys, backup, or recovery
+        - label: Changes synced tables or sync merge rules
+        - label: Adds or changes the UniFFI surface or its BregaSwift wrappers
+        - label: Spans several pull requests
+        - label: Has an open decision with real trade-offs
   - type: textarea
     id: context
     attributes:

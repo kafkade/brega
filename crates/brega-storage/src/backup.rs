@@ -481,9 +481,9 @@ fn restore_inner(
             crate::sync::clear_binding(&v)?;
             // Enforce reconcile-before-push (ADR-018 §3B step 3): the next
             // sync MUST pull + ingest remote history before pushing any local
-            // diffs synthesized from the restored snapshot.
-            crate::sync::set_pending_reconcile(&v)?;
-            crate::sync::transport::reset_for_clone(&v)?;
+            // diffs synthesized from the restored snapshot. The transport
+            // relays every inherited event (ADR-023 §5).
+            crate::sync::transport::feed_reset(&v)?;
             v.lock();
             tracing::info!(%vault_id, "clone restore complete (fresh identity, local-only)");
             Ok(RestoreOutcome {

@@ -44,8 +44,9 @@ pub use backup::{
 };
 pub use error::BregaError;
 pub use lifecycle::{
-    BregaVaultCreated, BregaVaultInfo, BregaVaultRecovered, create_vault, open_vault_with_key,
-    recover_vault, vault_info,
+    BregaSealedHeaders, BregaVaultCreated, BregaVaultInfo, BregaVaultRecovered, create_vault,
+    join_vault_with_code, join_vault_with_key, open_vault_with_key, recover_vault,
+    sealed_header_vault_id, vault_info,
 };
 pub use planning::{
     BregaAreaReview, BregaReviewWeek, BregaWeeklyReview, format_duration_minutes,
@@ -907,5 +908,145 @@ mod tests {
             recover_vault("/nonexistent/x.bregavault".into(), new_code),
             Err(BregaError::VaultNotFound)
         ));
+    }
+
+    fn titled(title: &str) -> BregaNewTask {
+        BregaNewTask {
+            title: title.into(),
+            notes: None,
+            status: None,
+            project_id: None,
+            area_id: None,
+            heading_id: None,
+            start_date: None,
+            deadline: None,
+            scheduled_for: None,
+            recurrence: None,
+            priority: None,
+            evening: false,
+            udas: "{}".into(),
+            tags: vec![],
+            estimate_minutes: None,
+        }
+    }
+
+    /// Push everything `from` has into `feed`, then pull it all into `to`.
+    fn relay(from: &Workspace, to: &Workspace, feed: &mut Vec<Vec<u8>>) {
+        loop {
+            let out = from.sync_outbound(true, 8).expect("outbound");
+            for b in out.blobs {
+                feed.push(b.data);
+                from.sync_mark_pushed(b.mark).expect("mark");
+            }
+            if !out.more {
+                break;
+            }
+        }
+        let cursor = u64::try_from(feed.len()).unwrap().to_be_bytes().to_vec();
+        to.sync_apply_pulled(feed.clone(), cursor, false)
+            .expect("apply");
+    }
+
+    #[test]
+    fn join_with_key_or_code_from_sealed_headers() {
+        let dir = tempdir().expect("tempdir");
+        let path = |n: &str| dir.path().join(n).to_string_lossy().to_string();
+        let a = create_vault(path("a.bregavault"), Some("iPhone".into())).expect("create");
+        a.workspace.add_task(titled("from a")).expect("task");
+        let sealed = a
+            .workspace
+            .seal_icloud_headers(a.recovery_code.clone())
+            .expect("seal");
+        let header_k = a.workspace.seal_icloud_header_key().expect("seal k");
+        assert_ne!(header_k, sealed.key, "fresh salt per seal");
+
+        // The synced key identifies and joins the vault.
+        assert_eq!(
+            sealed_header_vault_id(sealed.key.clone(), a.vault_key.clone()).expect("id"),
+            vault_info(path("a.bregavault")).expect("info").vault_id
+        );
+        let b = join_vault_with_key(
+            path("b.bregavault"),
+            sealed.key.clone(),
+            a.vault_key.clone(),
+            Some("Mac".into()),
+        )
+        .expect("join with key");
+        assert_eq!(b.vault_tag().unwrap(), a.workspace.vault_tag().unwrap());
+        let mut feed = Vec::new();
+        relay(&a.workspace, &b, &mut feed);
+        assert_eq!(b.list_tasks().expect("list")[0].title, "from a");
+
+        // The recovery code joins without the key and returns it.
+        let c = join_vault_with_code(
+            path("c.bregavault"),
+            sealed.recovery.clone(),
+            a.recovery_code.to_lowercase(),
+            None,
+        )
+        .expect("join with code");
+        assert_eq!(c.vault_key, a.vault_key);
+
+        let wrong_code = create_vault(path("x.bregavault"), None).expect("other");
+        for result in [
+            join_vault_with_code(
+                path("d.bregavault"),
+                sealed.recovery.clone(),
+                wrong_code.recovery_code.clone(),
+                None,
+            )
+            .map(|_| ()),
+            join_vault_with_key(
+                path("d.bregavault"),
+                sealed.key.clone(),
+                wrong_code.vault_key.clone(),
+                None,
+            )
+            .map(|_| ()),
+            a.workspace
+                .seal_icloud_headers(wrong_code.recovery_code)
+                .map(|_| ()),
+            sealed_header_vault_id(sealed.recovery.clone(), a.vault_key.clone()).map(|_| ()),
+        ] {
+            assert!(
+                matches!(result, Err(BregaError::InvalidCredentials)),
+                "{result:?}"
+            );
+        }
+        assert!(
+            !dir.path().join("d.bregavault").exists(),
+            "a failed join leaves nothing behind"
+        );
+        assert!(matches!(
+            join_vault_with_key(path("b.bregavault"), sealed.key, a.vault_key.clone(), None),
+            Err(BregaError::StorageError { .. })
+        ));
+    }
+
+    #[test]
+    fn a_reset_code_reaches_the_other_device_through_header_k() {
+        let dir = tempdir().expect("tempdir");
+        let path = |n: &str| dir.path().join(n).to_string_lossy().to_string();
+        let a = create_vault(path("a.bregavault"), None).expect("create");
+        let first = a
+            .workspace
+            .seal_icloud_headers(a.recovery_code.clone())
+            .expect("seal");
+        let b = join_vault_with_key(path("b.bregavault"), first.key, a.vault_key.clone(), None)
+            .expect("join");
+
+        let new_code = a.workspace.reset_recovery_code().expect("reset");
+        let resealed = a
+            .workspace
+            .seal_icloud_headers(new_code.clone())
+            .expect("reseal");
+        assert!(b.adopt_header(resealed.key.clone()).expect("adopt"));
+        assert!(!b.adopt_header(resealed.key).expect("again"));
+        b.lock().expect("lock");
+        assert!(matches!(
+            recover_vault(path("b.bregavault"), a.recovery_code),
+            Err(BregaError::InvalidCredentials)
+        ));
+        recover_vault(path("b.bregavault"), new_code).expect("the new code opens b");
     }
 }

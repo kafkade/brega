@@ -28,6 +28,7 @@ This directory contains Architecture Decision Records for the Brega project. Eac
 | [ADR-021](ADR-021-iphone-mac-first-product-direction.md) | iPhone + Mac first product direction (v1 re-baseline) | Accepted (supersedes ADR-014; amends ADR-003 conflict handling) |
 | [ADR-022](ADR-022-vault-format-v3.md) | Vault format v3 — SQLCipher package, key slots, iCloud Keychain key model | Accepted (amends ADR-013) |
 | [ADR-023](ADR-023-app-sync-transport-boundary.md) | App sync transport boundary — opaque blobs, ordered feed, outbox | Accepted |
+| [ADR-024](ADR-024-icloud-sync-records.md) | iCloud sync records — ordered feed, sealed headers | Accepted |
 
 ## Categories
 
@@ -56,6 +57,7 @@ This directory contains Architecture Decision Records for the Brega project. Eac
 - ADR-016: Local→server adoption (identity model & binding state machine)
 - ADR-019: Server export/import round-trip (unblocks cross-server migration)
 - ADR-023: App sync transport boundary (opaque blobs, ordered feed, outbox)
+- ADR-024: iCloud sync records (sequenced feed, sealed headers, vault tag)
 
 ### Domain Model
 

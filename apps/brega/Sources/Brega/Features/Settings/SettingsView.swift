@@ -51,6 +51,10 @@ struct SettingsView: View {
                 Text("Your current recovery code will stop working. You'll be shown a new one to save.")
             }
 
+            if let sync = appState.sync {
+                SyncSettingsSection(sync: sync)
+            }
+
             Section {
                 Button {
                     makeBackup()
@@ -118,5 +122,78 @@ struct SettingsView: View {
         let short = info?["CFBundleShortVersionString"] as? String ?? "?"
         let build = info?["CFBundleVersion"] as? String ?? "?"
         return "\(short) (\(build))"
+    }
+}
+
+/// Sync status (spec 001 FR-010) and iCloud recovery setup (research R13).
+private struct SyncSettingsSection: View {
+    @Environment(AppState.self) private var appState
+    let sync: SyncCoordinator
+    @State private var enteringCode = false
+    @State private var code = ""
+
+    var body: some View {
+        Section {
+            HStack(spacing: BregaTheme.Spacing.sm) {
+                Image(systemName: symbol)
+                    .accessibilityHidden(true)
+                Text(statusText)
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel("Sync: \(statusText)")
+            .accessibilityIdentifier("syncStatus")
+            if appState.hasICloud, appState.iCloudRecoveryReady == false {
+                Text("iCloud recovery isn't set up. A new device without your iCloud Keychain can't open this vault from iCloud until you enter your recovery code here or reset it.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("iCloudRecoveryNotSetUp")
+                if enteringCode {
+                    TextField("XXXXX-XXXXX-XXXXX-XXXXX-XXXXXX", text: $code)
+                        .font(.body.monospaced())
+                        .autocorrectionDisabled()
+                        .platformTextInputAutocapitalizationCharacters()
+                        .accessibilityLabel("Recovery code")
+                        .accessibilityIdentifier("setUpRecoveryCode")
+                    Button("Set Up iCloud Recovery") {
+                        let typed = code
+                        Task {
+                            if await appState.setUpICloudRecovery(code: typed) {
+                                code = ""
+                                enteringCode = false
+                            }
+                        }
+                    }
+                    .disabled(RecoveryCodeConfirmation.normalize(code).count != 26 || appState.isBusy)
+                } else {
+                    Button("Enter Recovery Code…") { enteringCode = true }
+                        .accessibilityIdentifier("enterRecoveryCode")
+                }
+            }
+        } header: {
+            Text("Sync")
+        } footer: {
+            Text("Your devices sync through your private iCloud. Everything is encrypted before it leaves this device.")
+        }
+    }
+
+    private var statusText: String {
+        switch sync.status {
+        case .syncing:
+            "Syncing…"
+        case .idle(let at?):
+            "Last synced \(at.formatted(date: .abbreviated, time: .shortened))"
+        case .idle(nil):
+            "Not synced yet"
+        case .paused(let reason):
+            reason.message
+        }
+    }
+
+    private var symbol: String {
+        switch sync.status {
+        case .syncing: "arrow.triangle.2.circlepath"
+        case .idle: "checkmark.icloud"
+        case .paused: "exclamationmark.icloud"
+        }
     }
 }

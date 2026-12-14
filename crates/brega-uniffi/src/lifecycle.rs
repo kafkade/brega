@@ -1,13 +1,16 @@
 //! App vault lifecycle (vault format v3, ADR-022): create a vault, open it
 //! with the Vault Key from the Keychain, recover it with the recovery code.
 //!
+//! A new device joins a vault from iCloud (spec 001, ADR-024) with the
+//! vault's sealed header and either the synced key or the recovery code.
+//!
 //! The Vault Key crosses the FFI boundary only to be stored in (or read
 //! from) the Keychain by the app. It is never logged.
 
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use brega_core::vault::{RecoveryCode, VaultKey};
+use brega_core::vault::{self as core_vault, RecoveryCode, VaultKey};
 use brega_crypto::SecretBytes;
 use brega_storage::vault::{self, Unlock};
 use zeroize::Zeroizing;
@@ -35,6 +38,15 @@ pub struct BregaVaultRecovered {
     pub vault_key: Vec<u8>,
 }
 
+/// The vault header sealed for iCloud, both ways (ADR-024).
+#[derive(uniffi::Record)]
+pub struct BregaSealedHeaders {
+    /// `header-r`: sealed under the recovery code.
+    pub recovery: Vec<u8>,
+    /// `header-k`: sealed under the Vault Key.
+    pub key: Vec<u8>,
+}
+
 fn workspace(v: brega_storage::OpenVault, path: String) -> Arc<Workspace> {
     Workspace::from_vault(v, path)
 }
@@ -51,6 +63,38 @@ fn map_open_err(e: brega_storage::Error) -> BregaError {
         },
         other => other.into(),
     }
+}
+
+/// Map a sealing or opening failure without revealing its cause.
+fn map_sealed_err(e: brega_core::Error) -> BregaError {
+    match e {
+        brega_core::Error::UnsupportedVaultVersion { .. } => BregaError::StorageError {
+            message: "vault requires a newer version of brega".into(),
+        },
+        brega_core::Error::InvalidVaultOrCredentials => BregaError::InvalidCredentials,
+        other => BregaError::InternalError {
+            message: other.to_string(),
+        },
+    }
+}
+
+fn parse_key(vault_key: Vec<u8>) -> Result<VaultKey, BregaError> {
+    let vault_key = Zeroizing::new(vault_key);
+    let bytes: [u8; 32] =
+        vault_key
+            .as_slice()
+            .try_into()
+            .map_err(|_| BregaError::InvalidInput {
+                message: "vault key must be 32 bytes".into(),
+            })?;
+    Ok(VaultKey::from_secret(SecretBytes::new(bytes)))
+}
+
+fn parse_code(recovery_code: String) -> Result<RecoveryCode, BregaError> {
+    let recovery_code = Zeroizing::new(recovery_code);
+    RecoveryCode::parse(&recovery_code).map_err(|_| BregaError::InvalidInput {
+        message: "recovery code must be 26 characters (letters and digits)".into(),
+    })
 }
 
 /// Non-secret facts about a vault, read from its header without unlocking.
@@ -109,15 +153,7 @@ pub fn create_vault(
 #[allow(clippy::needless_pass_by_value)]
 #[uniffi::export]
 pub fn open_vault_with_key(path: String, vault_key: Vec<u8>) -> Result<Arc<Workspace>, BregaError> {
-    let vault_key = Zeroizing::new(vault_key);
-    let bytes: [u8; 32] =
-        vault_key
-            .as_slice()
-            .try_into()
-            .map_err(|_| BregaError::InvalidInput {
-                message: "vault key must be 32 bytes".into(),
-            })?;
-    let vk = VaultKey::from_secret(SecretBytes::new(bytes));
+    let vk = parse_key(vault_key)?;
     let v = vault::open_with(&PathBuf::from(&path), Unlock::Key(vk)).map_err(map_open_err)?;
     Ok(workspace(v, path))
 }
@@ -135,10 +171,7 @@ pub fn recover_vault(
     path: String,
     recovery_code: String,
 ) -> Result<BregaVaultRecovered, BregaError> {
-    let recovery_code = Zeroizing::new(recovery_code);
-    let code = RecoveryCode::parse(&recovery_code).map_err(|_| BregaError::InvalidInput {
-        message: "recovery code must be 26 characters (letters and digits)".into(),
-    })?;
+    let code = parse_code(recovery_code)?;
     let v =
         vault::open_with(&PathBuf::from(&path), Unlock::Recovery(&code)).map_err(map_open_err)?;
     Ok(BregaVaultRecovered {
@@ -147,8 +180,135 @@ pub fn recover_vault(
     })
 }
 
+/// The id of the vault whose sealed `header-k` this key opens (to check a
+/// synced key belongs to the vault in iCloud before joining).
+///
+/// # Errors
+/// [`BregaError::InvalidCredentials`] if the key doesn't open it (or it is
+/// damaged), [`BregaError::InvalidInput`] for a key that isn't 32 bytes.
+#[allow(clippy::needless_pass_by_value)]
+#[uniffi::export]
+pub fn sealed_header_vault_id(
+    sealed_header_k: Vec<u8>,
+    vault_key: Vec<u8>,
+) -> Result<String, BregaError> {
+    let vk = parse_key(vault_key)?;
+    let header = core_vault::open_header_with_key(&sealed_header_k, &vk).map_err(map_sealed_err)?;
+    Ok(header.vault_id.to_string())
+}
+
+/// Join the vault in iCloud as a new device at `path` (which must not
+/// exist), with the synced Vault Key. The vault starts empty and pushes
+/// nothing until it has pulled the whole feed.
+///
+/// # Errors
+/// [`BregaError::InvalidCredentials`] if the key doesn't open the sealed
+/// header, [`BregaError::InvalidInput`] for a malformed key,
+/// [`BregaError::StorageError`] if `path` exists or can't be written.
+#[allow(clippy::needless_pass_by_value)]
+#[uniffi::export]
+pub fn join_vault_with_key(
+    path: String,
+    sealed_header_k: Vec<u8>,
+    vault_key: Vec<u8>,
+    device_label: Option<String>,
+) -> Result<Arc<Workspace>, BregaError> {
+    let vk = parse_key(vault_key)?;
+    let header = core_vault::open_header_with_key(&sealed_header_k, &vk).map_err(map_sealed_err)?;
+    let v = vault::join(&PathBuf::from(&path), &header, vk, device_label.as_deref())?;
+    Ok(workspace(v, path))
+}
+
+/// Join the vault in iCloud as a new device at `path` with its recovery
+/// code (no synced key), returning the Vault Key for this device's Keychain.
+///
+/// # Errors
+/// [`BregaError::InvalidCredentials`] for a wrong code or a damaged header,
+/// [`BregaError::InvalidInput`] for a malformed code, otherwise as
+/// [`join_vault_with_key`].
+#[allow(clippy::needless_pass_by_value)]
+#[uniffi::export]
+pub fn join_vault_with_code(
+    path: String,
+    sealed_header_r: Vec<u8>,
+    recovery_code: String,
+    device_label: Option<String>,
+) -> Result<BregaVaultRecovered, BregaError> {
+    let code = parse_code(recovery_code)?;
+    let header =
+        core_vault::open_header_with_code(&sealed_header_r, &code).map_err(map_sealed_err)?;
+    let vk = code.unwrap(&header).map_err(map_sealed_err)?;
+    let v = vault::join(&PathBuf::from(&path), &header, vk, device_label.as_deref())?;
+    Ok(BregaVaultRecovered {
+        vault_key: key_bytes(&v),
+        workspace: workspace(v, path),
+    })
+}
+
+#[allow(clippy::needless_pass_by_value)]
 #[uniffi::export]
 impl Workspace {
+    /// Seal this vault's header for iCloud with `recovery_code`, which must
+    /// open the header's recovery slot, and with the Vault Key.
+    ///
+    /// # Errors
+    /// [`BregaError::InvalidCredentials`] if the code isn't this vault's,
+    /// [`BregaError::InvalidInput`] if it is malformed,
+    /// [`BregaError::Locked`] if locked.
+    pub fn seal_icloud_headers(
+        &self,
+        recovery_code: String,
+    ) -> Result<BregaSealedHeaders, BregaError> {
+        let code = parse_code(recovery_code)?;
+        self.with_open_vault(|v| {
+            code.unwrap(v.header()).map_err(map_sealed_err)?;
+            Ok(BregaSealedHeaders {
+                recovery: core_vault::seal_header_with_code(v.header(), &code)
+                    .map_err(map_sealed_err)?,
+                key: core_vault::seal_header_with_key(v.header(), v.vault_key())
+                    .map_err(map_sealed_err)?,
+            })
+        })
+    }
+
+    /// This vault's header sealed under the Vault Key only (`header-k`).
+    ///
+    /// # Errors
+    /// [`BregaError::Locked`] if locked.
+    pub fn seal_icloud_header_key(&self) -> Result<Vec<u8>, BregaError> {
+        self.with_open_vault(|v| {
+            core_vault::seal_header_with_key(v.header(), v.vault_key()).map_err(map_sealed_err)
+        })
+    }
+
+    /// Adopt the recovery slot from another device's sealed `header-k`
+    /// (after it reset the code). Returns whether this vault's slot changed.
+    ///
+    /// # Errors
+    /// [`BregaError::InvalidCredentials`] if it doesn't open with this
+    /// vault's key or belongs to another vault; [`BregaError::Locked`] if
+    /// locked.
+    pub fn adopt_header(&self, sealed_header_k: Vec<u8>) -> Result<bool, BregaError> {
+        let changed = self
+            .lock_vault()?
+            .as_mut()
+            .ok_or(BregaError::Locked)
+            .and_then(|v| {
+                let header = core_vault::open_header_with_key(&sealed_header_k, v.vault_key())
+                    .map_err(map_sealed_err)?;
+                Ok(v.adopt_recovery_slot(&header)?)
+            })?;
+        Ok(changed)
+    }
+
+    /// An opaque 16-byte tag for this vault, to tell whether iCloud holds it.
+    ///
+    /// # Errors
+    /// [`BregaError::Locked`] if locked.
+    pub fn vault_tag(&self) -> Result<Vec<u8>, BregaError> {
+        self.with_open_vault(|v| Ok(core_vault::vault_tag(v.header().vault_id).to_vec()))
+    }
+
     /// Replace the recovery code. The old code stops working; show the new
     /// one to the user once.
     ///

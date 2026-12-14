@@ -243,6 +243,29 @@ impl OpenVault {
         Ok(code)
     }
 
+    /// Replace this vault's recovery slot with `header`'s, after another
+    /// device reset the recovery code (ADR-024; `header` comes from the
+    /// sealed `header-k`, so it was written by a holder of the Vault Key).
+    /// Returns whether the slot changed.
+    ///
+    /// # Errors
+    /// - [`Error::InvalidVaultOrCredentials`] if `header` belongs to a
+    ///   different vault (its identity fields differ).
+    /// - [`Error::Io`] if the header cannot be written.
+    pub fn adopt_recovery_slot(&mut self, header: &VaultHeader) -> Result<bool, Error> {
+        if header.identity_aad() != self.header.identity_aad() {
+            return Err(Error::InvalidVaultOrCredentials);
+        }
+        if header.recovery.is_none() || header.recovery == self.header.recovery {
+            return Ok(false);
+        }
+        let mut next = self.header.clone();
+        next.recovery.clone_from(&header.recovery);
+        write_header(&self.path, &next)?;
+        self.header = next;
+        Ok(true)
+    }
+
     /// Mint a brand-new local device identity on this already-open vault:
     /// a fresh random `device_id` and Ed25519 signing key, persisted and
     /// registered in the device table, replacing the in-memory device.
@@ -343,6 +366,34 @@ pub fn create(path: &Path, label: Option<&str>) -> Result<(OpenVault, RecoveryCo
     header.recovery = Some(code.wrap(&vk, &header).map_err(map_core_err)?);
     let vault = create_package(path, header, vk, label)?;
     Ok((vault, code))
+}
+
+/// Join an existing vault as a new device (ADR-024): materialize a local
+/// package at `path` (must not exist) from the vault's `header`, fetched
+/// sealed from iCloud, and its Vault Key.
+///
+/// The caller must have authenticated both: `header` opened from a sealed
+/// record (with the Vault Key or the recovery code) and `vk` from the
+/// synced Keychain copy or the header's recovery slot. The database starts
+/// empty with a fresh device identity, and pushes nothing until it has
+/// pulled the whole feed once.
+///
+/// # Errors
+/// - [`Error::Io`] if `path` already exists.
+/// - [`Error::Sqlite`] / [`Error::Crypto`] on the usual failure modes.
+pub fn join(
+    path: &Path,
+    header: &VaultHeader,
+    vk: VaultKey,
+    label: Option<&str>,
+) -> Result<OpenVault, Error> {
+    let vault = create_package(path, header.clone(), vk, label)?;
+    if let Err(e) = crate::sync::set_pending_reconcile(&vault) {
+        drop(vault);
+        let _ = std::fs::remove_dir_all(path);
+        return Err(e);
+    }
+    Ok(vault)
 }
 
 /// Initialize a fresh vault at `path` (must not exist) with `password`

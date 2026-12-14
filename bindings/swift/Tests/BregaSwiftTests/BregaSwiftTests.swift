@@ -457,4 +457,31 @@ final class BregaSwiftTests: XCTestCase {
         } catch BregaError.InvalidCredentials {
         }
     }
+
+    func testJoinFromSealedHeadersWithKeyOrCode() async throws {
+        let created = try await BregaWorkspace.createVault(path: makeVaultPath(), deviceLabel: "iPhone")
+        let sealed = try await created.workspace.sealICloudHeaders(recoveryCode: created.recoveryCode)
+
+        let joined = try await BregaWorkspace.join(
+            path: try makeVaultPath(), sealedHeaderK: sealed.key, vaultKey: created.vaultKey
+        )
+        let tagA = try await created.workspace.vaultTag()
+        let tagB = try await joined.vaultTag()
+        XCTAssertEqual(tagA, tagB)
+        XCTAssertEqual(tagA.count, 16)
+
+        let recovered = try await BregaWorkspace.join(
+            path: try makeVaultPath(), sealedHeaderR: sealed.recovery, recoveryCode: created.recoveryCode
+        )
+        XCTAssertEqual(recovered.vaultKey, created.vaultKey)
+
+        do {
+            _ = try await BregaWorkspace.join(
+                path: try makeVaultPath(), sealedHeaderK: sealed.key,
+                vaultKey: Data(repeating: 7, count: 32)
+            )
+            XCTFail("a wrong key must not join")
+        } catch BregaError.InvalidCredentials {
+        }
+    }
 }
