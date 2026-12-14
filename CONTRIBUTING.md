@@ -93,6 +93,14 @@ cargo xtask i18n-check
 
 5. **Open a pull request** against `main`.
 
+Most changes start from a GitHub issue that cites requirement IDs from
+[docs/release-v1.md](docs/release-v1.md). Larger or riskier changes (persisted
+data or formats, encryption, backup, recovery, sync, the UniFFI surface, a new
+user journey, or work spanning several PRs) go through
+[Spec Kit](https://github.com/github/spec-kit) first, as a spec, plan, and tasks
+in `specs/NNN-short-name/`. [AGENTS.md](AGENTS.md#spec-driven-workflow)
+describes when a spec is required and how phases are approved.
+
 ### Commit Messages
 
 We follow [Conventional Commits](https://www.conventionalcommits.org/):
