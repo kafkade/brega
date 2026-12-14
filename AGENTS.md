@@ -142,7 +142,9 @@ Choose the lightest layer that is safe:
    recovery; synced tables or merge rules (`sync/registry.rs`, invariants 4
    and 6); the `brega-uniffi` surface or its `BregaSwift` wrappers; adds a
    user journey (J-xx); spans several PRs; or has open decisions with real
-   trade-offs.
+   trade-offs. The issue forms' "Needs a spec?" checkboxes list these
+   triggers; an issue with any ticked gets the `spec` label (defined in
+   `kafkade/github-infra`, `repos/brega/main.tf`).
 4. **ADR** in `docs/adr/ADR-NNN-short-name.md` (next free number, from
    `TEMPLATE.md`, indexed in `docs/adr/README.md`) for lasting trade-offs
    found while planning; `Proposed` until the maintainer accepts it. Spec and

@@ -220,16 +220,36 @@ pub fn mark_pushed(vault: &OpenVault, mark: PushMark) -> Result<(), Error> {
     Ok(())
 }
 
-/// After a clone restore: forget the source's transport position and relay
-/// every inherited event before this device's own.
-///
-/// # Errors
-/// [`Error::Sqlite`] on persistence failure.
-pub(crate) fn reset_for_clone(vault: &OpenVault) -> Result<(), Error> {
+/// Forget the transport position and relay every event in the log before
+/// this device's newer ones.
+fn reset_for_clone(vault: &OpenVault) -> Result<(), Error> {
     let conn = vault.connection();
     state::delete_state(conn, KEY_CURSOR)?;
     state::set_cursor(conn, KEY_RELAY_UNTIL, event_log::max_rowid(conn)?)?;
     state::set_cursor(conn, KEY_RELAY_PUSHED, 0)
+}
+
+/// Start over against a feed that doesn't hold this vault's history.
+///
+/// Used after a clone restore (ADR-023 §5), or when the feed was lost or
+/// replaced (its zone deleted or recreated, ADR-024). Forgets the cursor,
+/// relays every event in the log in log order, and pulls the whole feed
+/// before pushing again.
+///
+/// The device's own events are part of the relay, so its pushed mark moves
+/// to its newest event and nothing is offered twice. Events other devices
+/// also relay arrive twice; ingest ignores the copies.
+///
+/// # Errors
+/// [`Error::Sqlite`] on persistence failure.
+pub fn feed_reset(vault: &OpenVault) -> Result<(), Error> {
+    let conn = vault.connection();
+    crate::repo::in_savepoint(conn, || {
+        reset_for_clone(vault)?;
+        let high = EventLog::new(vault).local_lamport_high()?;
+        state::set_cursor(conn, &pushed_key(vault), high)?;
+        super::set_pending_reconcile(vault)
+    })
 }
 
 fn pushed_key(vault: &OpenVault) -> String {

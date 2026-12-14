@@ -243,4 +243,52 @@ final class SyncTests: XCTestCase {
         await a.sync?.syncNow()
         XCTAssertEqual(a.sync?.isSyncing, false)
     }
+
+    func testAnICloudNotificationSyncsOnlyWhileUnlocked() async throws {
+        let (a, b) = try await twoDevices()
+        _ = try await a.client.addTask(TaskDraft(title: "From A"))
+        await a.sync?.syncNow()
+
+        b.lock()
+        let rounds = b.sync?.rounds ?? 0
+        b.iCloudDidChange()
+        await b.sync?.waitUntilIdle()
+        XCTAssertEqual(b.sync?.rounds, rounds, "nothing syncs while locked")
+
+        await b.unlock()
+        await b.sync?.waitUntilIdle()
+        let afterUnlock = b.sync?.rounds ?? 0
+        _ = try await a.client.addTask(TaskDraft(title: "Later"))
+        await a.sync?.syncNow()
+        b.iCloudDidChange()
+        await b.sync?.waitUntilIdle()
+        XCTAssertEqual(b.sync?.rounds, afterUnlock + 1)
+        let onB = try await titles(b)
+        XCTAssertEqual(onB, ["From A", "Later"])
+    }
+
+    func testEachFailureShowsItsReasonAndSuccessClearsIt() async throws {
+        let cases: [(Error, SyncPauseReason)] = [
+            (SyncDatabaseError.notSignedIn, .notSignedIn),
+            (SyncDatabaseError.quotaExceeded, .storageFull),
+            (SyncDatabaseError.network, .offline),
+            (SyncTransportError.needsNewerVersion, .needsNewerVersion),
+            (BregaError.StorageError(message: "sync data needs a newer version of brega"), .needsNewerVersion),
+            (BregaError.StorageError(message: "a change is too large to sync"), .changeTooLarge),
+            (SyncPauseError(reason: .differentAccount), .differentAccount),
+        ]
+        for (error, reason) in cases {
+            XCTAssertEqual(SyncCoordinator.reason(for: error), reason, "\(error)")
+            XCTAssertFalse(reason.message.isEmpty)
+        }
+
+        let (a, _) = try await twoDevices()
+        await transport.setOffline(true)
+        await a.sync?.syncNow()
+        guard case .paused? = a.sync?.status else { return XCTFail("paused while offline") }
+        await transport.setOffline(false)
+        await a.sync?.syncNow()
+        guard case .idle(let at)? = a.sync?.status else { return XCTFail("idle after a good round") }
+        XCTAssertNotNil(at)
+    }
 }

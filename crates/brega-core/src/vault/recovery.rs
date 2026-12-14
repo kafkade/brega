@@ -95,7 +95,12 @@ impl RecoveryCode {
     }
 
     fn wrapping_key(&self, salt: &[u8; 32]) -> Result<AeadKey, Error> {
-        let k = hkdf_sha256_32(self.0.expose_secret(), salt, RECOVERY_WRAP_INFO)?;
+        self.derive_key(salt, RECOVERY_WRAP_INFO)
+    }
+
+    /// An AES key derived from this code with HKDF-SHA256 (`salt`, `info`).
+    pub(crate) fn derive_key(&self, salt: &[u8; 32], info: &[u8]) -> Result<AeadKey, Error> {
+        let k = hkdf_sha256_32(self.0.expose_secret(), salt, info)?;
         Ok(AeadKey::from_secret(k))
     }
 

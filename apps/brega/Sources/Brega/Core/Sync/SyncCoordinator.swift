@@ -1,6 +1,48 @@
 import Foundation
 import BregaSwift
 
+/// Why sync isn't working right now (spec 001 FR-010). Local use always
+/// continues.
+enum SyncPauseReason: Equatable, Sendable {
+    case notSignedIn
+    case differentAccount
+    case storageFull
+    case offline
+    case needsNewerVersion
+    case changeTooLarge
+    /// The owner chose to keep this vault on this device only (D4).
+    case localOnly
+    /// iCloud holds a different vault (D4).
+    case otherVault
+    case other(String)
+
+    var message: String {
+        switch self {
+        case .notSignedIn: "Sign in to iCloud to sync."
+        case .differentAccount: "Signed in to a different iCloud account. Sync is paused."
+        case .storageFull: "iCloud storage is full. Changes will sync when there's space."
+        case .offline: "Can't reach iCloud. Changes will sync when you're online."
+        case .needsNewerVersion: "Update brega to keep syncing: your other device uses a newer version."
+        case .changeTooLarge: "A change is too large to sync."
+        case .localOnly: "This vault stays on this device and doesn't sync."
+        case .otherVault: "iCloud holds a different vault. This one isn't syncing."
+        case .other(let message): message
+        }
+    }
+}
+
+/// Thrown by the app's sync hooks to pause with a specific reason.
+struct SyncPauseError: Error, Equatable {
+    let reason: SyncPauseReason
+}
+
+/// What Settings shows about sync.
+enum SyncStatus: Equatable, Sendable {
+    case idle(lastSyncedAt: Date?)
+    case syncing
+    case paused(SyncPauseReason)
+}
+
 /// The app's sync loop (#242): when to sync and moving blobs between the
 /// core and a ``SyncTransport``. The core decides what to push and apply.
 ///
@@ -16,14 +58,35 @@ final class SyncCoordinator {
 
     private(set) var isSyncing = false
     private(set) var lastSyncedAt: Date?
+    /// Why sync isn't working: the last round's failure, or a pause the app
+    /// set (``pause(_:)``). `nil` after a successful round.
+    private(set) var pauseReason: SyncPauseReason?
     /// Why the last round failed; `nil` after a successful one.
-    private(set) var lastError: String?
+    var lastError: String? { pauseReason?.message }
+
+    var status: SyncStatus {
+        if let pauseReason { return .paused(pauseReason) }
+        return isSyncing ? .syncing : .idle(lastSyncedAt: lastSyncedAt)
+    }
     /// Rounds started (for tests and diagnostics).
     private(set) var rounds = 0
 
     /// Runs after a round applied remote changes, before it pushes, so writes
     /// it makes (e.g. focus crediting work) go out in the same round.
     @ObservationIgnored var onRemoteChanges: (@MainActor () async -> Void)?
+
+    /// There is no feed for this vault in iCloud (never claimed, or its zone
+    /// was deleted): claim it, or throw to pause. The round then resets the
+    /// core's sync position and uploads everything (FR-015).
+    @ObservationIgnored var onFeedMissing: (@MainActor () async throws -> Void)?
+
+    /// Runs before each round reaches the transport; throw to pause (e.g.
+    /// iCloud holds another vault, or the account changed).
+    @ObservationIgnored var beforeRound: (@MainActor (BregaWorkspace) async throws -> Void)?
+
+    /// Runs at the end of every successful round (e.g. to adopt a recovery
+    /// code reset on another device).
+    @ObservationIgnored var afterRound: (@MainActor (BregaWorkspace) async -> Void)?
 
     @ObservationIgnored private let transport: any SyncTransport
     @ObservationIgnored private let debounce: Duration
@@ -46,6 +109,7 @@ final class SyncCoordinator {
     /// Sync this unlocked workspace from now on.
     func start(_ workspace: BregaWorkspace) {
         stop()
+        pauseReason = nil
         self.workspace = workspace
     }
 
@@ -59,6 +123,13 @@ final class SyncCoordinator {
         running = nil
         runAgain = false
         isSyncing = false
+    }
+
+    /// Stop syncing for `reason` until the next ``start(_:)`` (e.g. the
+    /// owner keeps this vault local, or the iCloud account changed).
+    func pause(_ reason: SyncPauseReason) {
+        stop()
+        pauseReason = reason
     }
 
     /// Sync now (unlock, foreground), without waiting.
@@ -136,11 +207,33 @@ final class SyncCoordinator {
         // for them either way.
         var applied: UInt32 = 0
         do {
+            try await beforeRound?(ws)
+            guard gen == generation else { return }
             var cursor = try await ws.syncCursor()
             guard gen == generation else { return }
+            var resets = 0
             while true {
-                let page = try await transport.pull(after: cursor)
+                let page: SyncPage
+                do {
+                    page = try await transport.pull(after: cursor)
+                } catch SyncTransportError.feedMissing where onFeedMissing != nil && resets < 2 {
+                    try await onFeedMissing?()
+                    guard gen == generation else { return }
+                    try await ws.resetSyncFeed()
+                    resets += 1
+                    cursor = nil
+                    continue
+                }
                 guard gen == generation else { return }
+                if page.feedReset {
+                    // The feed was replaced: upload everything again and pull
+                    // the new feed from its start.
+                    guard resets < 2 else { throw SyncTransportError.busy }
+                    try await ws.resetSyncFeed()
+                    resets += 1
+                    cursor = nil
+                    continue
+                }
                 let summary = try await ws.applySyncPulled(page.blobs, cursor: page.cursor, hasMore: page.hasMore)
                 guard gen == generation else { return }
                 applied += summary.applied
@@ -166,19 +259,46 @@ final class SyncCoordinator {
                 if !out.more { break }
             }
             guard gen == generation else { return }
+            await afterRound?(ws)
+            guard gen == generation else { return }
             lastSyncedAt = Date()
-            lastError = nil
+            pauseReason = nil
         } catch {
             guard gen == generation else { return }
-            lastError = Self.describe(error)
+            pauseReason = Self.reason(for: error)
             if applied > 0 { await onRemoteChanges?() }
         }
     }
 
-    private static func describe(_ error: Error) -> String {
-        if let e = error as? BregaError, case .StorageError(let message) = e {
-            return message
+    /// The pause reason to show for a failed round.
+    nonisolated static func reason(for error: Error) -> SyncPauseReason {
+        switch error {
+        case let e as SyncPauseError:
+            return e.reason
+        case let e as SyncDatabaseError:
+            switch e {
+            case .notSignedIn: return .notSignedIn
+            case .quotaExceeded: return .storageFull
+            case .network: return .offline
+            case .zoneMissing, .conflict: return .other("iCloud changed during sync. It will try again.")
+            case .other(let message): return .other(message)
+            }
+        case let e as SyncTransportError:
+            switch e {
+            case .needsNewerVersion: return .needsNewerVersion
+            case .busy: return .other("iCloud is busy. Sync will try again.")
+            case .feedMissing: return .other("This vault isn't in iCloud yet.")
+            case .gap: return .other("A change is missing from iCloud. Sync will try again.")
+            }
+        case let e as BregaError:
+            if case .StorageError(let message) = e {
+                if message.contains("newer version") { return .needsNewerVersion }
+                if message.contains("too large") { return .changeTooLarge }
+                return .other(message)
+            }
+            return .other(String(describing: e))
+        default:
+            return .other((error as? LocalizedError)?.errorDescription ?? String(describing: error))
         }
-        return (error as? LocalizedError)?.errorDescription ?? String(describing: error)
     }
 }

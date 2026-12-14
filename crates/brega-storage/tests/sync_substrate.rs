@@ -1133,3 +1133,171 @@ fn habit_days_logged_on_two_devices_merge_into_one_streak() {
         assert_eq!((tokyo_view.current_streak, tokyo_view.days_done), (3, 3));
     }
 }
+
+/// Pomodoro blocks on `v`, by id, with their durations.
+fn focus_blocks(v: &OpenVault) -> Vec<(uuid::Uuid, Option<time::Duration>)> {
+    use brega_core::domain::time_block::BlockSource;
+    let mut blocks: Vec<_> = brega_storage::repo::time_block_repo::list(v.connection(), true)
+        .unwrap()
+        .into_iter()
+        .filter(|t| t.source == BlockSource::Pomodoro)
+        .map(|t| (t.id, t.duration()))
+        .collect();
+    blocks.sort_by_key(|b| b.0);
+    blocks
+}
+
+#[test]
+fn focus_two_devices_offline() {
+    use brega_core::domain::focus::{FocusCommand, FocusConfig, NewFocusSession};
+    use brega_storage::repo::focus_repo;
+    use time::{Duration, OffsetDateTime, UtcOffset};
+
+    // Spec 001 D3: one session paused on one device and stopped on the other
+    // while both are offline, in either real-time order.
+    for pause_first in [true, false] {
+        let dir = tempfile::tempdir().expect("tmp");
+        let (a, b) = two_devices(dir.path());
+        let start = OffsetDateTime::from_unix_timestamp(1_780_000_000).unwrap();
+        let new = NewFocusSession {
+            task_id: None,
+            project_id: None,
+            planned_cycles: 1,
+            config: FocusConfig::default(),
+        };
+        let session =
+            focus_repo::start(a.connection(), &new, start, UtcOffset::UTC).expect("start");
+        ship(&a, &b);
+        let sid_b = focus_repo::get_active(b.connection()).unwrap().unwrap().sid;
+
+        let pause = || {
+            focus_repo::apply(
+                a.connection(),
+                session.sid,
+                FocusCommand::Pause,
+                start + Duration::minutes(10),
+                UtcOffset::UTC,
+            )
+            .expect("pause on a");
+        };
+        let stop = || {
+            focus_repo::apply(
+                b.connection(),
+                sid_b,
+                FocusCommand::Stop,
+                start + Duration::minutes(15),
+                UtcOffset::UTC,
+            )
+            .expect("stop on b");
+        };
+        if pause_first {
+            pause();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            stop();
+        } else {
+            stop();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            pause();
+        }
+        sync_round(&a, &b);
+        sync_round(&a, &b);
+
+        let on = |v: &OpenVault| {
+            let s = focus_repo::list_range(
+                v.connection(),
+                "2000-01-01T00:00:00Z",
+                "2100-01-01T00:00:00Z",
+            )
+            .unwrap();
+            assert_eq!(s.len(), 1, "one session");
+            (s[0].id, s[0].state, s[0].ended_at)
+        };
+        assert_eq!(
+            on(&a),
+            on(&b),
+            "pause_first={pause_first}: one state on both"
+        );
+        let blocks = focus_blocks(&a);
+        assert_eq!(blocks, focus_blocks(&b), "pause_first={pause_first}");
+        assert_eq!(blocks.len(), 1, "pause_first={pause_first}: credited once");
+        let credited: Duration = blocks.iter().filter_map(|b| b.1).sum();
+        assert!(
+            credited <= Duration::minutes(15),
+            "pause_first={pause_first}: credited {credited} exceeds the 15 min span"
+        );
+    }
+}
+
+#[test]
+fn offline_edits_100_each() {
+    // SC-002: 100 offline edits per device, 10 of them to the same fields.
+    let dir = tempfile::tempdir().expect("tmp");
+    let (a, b) = two_devices(dir.path());
+    let shared: Vec<uuid::Uuid> = (0..10)
+        .map(|i| {
+            task_repo::insert(
+                a.connection(),
+                &NewTask {
+                    title: format!("shared {i}"),
+                    ..NewTask::default()
+                },
+                &UrgencyConfig::default(),
+            )
+            .expect("insert")
+            .id
+        })
+        .collect();
+    ship(&a, &b);
+    let sid = |v: &OpenVault, id| {
+        task_repo::get_by_id(v.connection(), id)
+            .unwrap()
+            .unwrap()
+            .sid
+    };
+    for (device, name) in [(&a, "a"), (&b, "b")] {
+        for (i, id) in shared.iter().enumerate() {
+            task_repo::update(
+                device.connection(),
+                sid(device, *id),
+                &TaskPatch {
+                    title: Some(format!("{name} {i}")),
+                    ..Default::default()
+                },
+                &UrgencyConfig::default(),
+            )
+            .expect("update");
+        }
+        for i in 0..90 {
+            task_repo::insert(
+                device.connection(),
+                &NewTask {
+                    title: format!("{name} new {i}"),
+                    ..NewTask::default()
+                },
+                &UrgencyConfig::default(),
+            )
+            .expect("insert");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    sync_round(&a, &b);
+    sync_round(&a, &b);
+
+    let mut ids_a = task_ids_on(&a);
+    let mut ids_b = task_ids_on(&b);
+    ids_a.sort();
+    ids_b.sort();
+    assert_eq!(ids_a.len(), 190);
+    assert_eq!(ids_a, ids_b, "no lost tasks");
+    for (i, id) in shared.iter().enumerate() {
+        let expected = format!("b {i}");
+        assert_eq!(title_on(&a, *id).as_deref(), Some(expected.as_str()));
+        assert_eq!(title_on(&b, *id).as_deref(), Some(expected.as_str()));
+        for v in [&a, &b] {
+            assert!(
+                lost_titles(v, *id).contains(&format!("a {i}")),
+                "the losing edit is kept in history"
+            );
+        }
+    }
+}

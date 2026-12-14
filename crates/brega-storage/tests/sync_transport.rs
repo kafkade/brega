@@ -645,3 +645,183 @@ fn a_backlog_of_large_events_goes_out_a_few_blobs_at_a_time() {
     settle(&[&a, &b], &mut feed);
     assert_eq!(titles(&b).len(), 6);
 }
+
+/// A new device joining from iCloud (spec 001, ADR-024): `from`'s header
+/// round-tripped through its sealed `header-k`, opened with the synced key.
+fn joined_from(from: &OpenVault, dir: &Path, name: &str) -> OpenVault {
+    let sealed =
+        brega_core::vault::seal_header_with_key(from.header(), from.vault_key()).expect("seal");
+    let header = brega_core::vault::open_header_with_key(&sealed, &key_of(from)).expect("open");
+    vault::join(
+        &dir.join(format!("{name}.bregavault")),
+        &header,
+        key_of(from),
+        Some(name),
+    )
+    .expect("join")
+}
+
+#[test]
+fn a_joined_device_pushes_nothing_until_it_has_pulled_then_converges() {
+    let dir = tempfile::tempdir().expect("tmp");
+    let a = first_device(dir.path());
+    let mut feed = Feed::default();
+    let from_a = add_task(&a, "from a");
+    push_all(&a, &mut feed);
+
+    let b = joined_from(&a, dir.path(), "b");
+    assert_ne!(
+        b.local_device().device_id,
+        a.local_device().device_id,
+        "a joined device has its own identity"
+    );
+    let early = add_task(&b, "made on b before its first pull");
+    assert!(
+        transport::outbound(&b, true, 8)
+            .expect("outbound")
+            .blobs
+            .is_empty(),
+        "nothing goes out before the whole feed is pulled"
+    );
+
+    settle(&[&a, &b], &mut feed);
+    for v in [&a, &b] {
+        assert_eq!(titles(v), vec!["from a", "made on b before its first pull"]);
+    }
+    retitle(&b, from_a, "renamed on b");
+    settle(&[&a, &b], &mut feed);
+    assert_eq!(task(&a, from_a).unwrap().title, "renamed on b");
+    assert!(task(&a, early).is_some());
+    // Reopening the joined vault with the same key works.
+    drop(b);
+    vault::open_with(&dir.path().join("b.bregavault"), Unlock::Key(key_of(&a))).expect("reopen");
+}
+
+#[test]
+fn a_join_onto_an_existing_path_is_refused() {
+    let dir = tempfile::tempdir().expect("tmp");
+    let a = first_device(dir.path());
+    let err = vault::join(
+        &dir.path().join("a.bregavault"),
+        a.header(),
+        key_of(&a),
+        None,
+    )
+    .unwrap_err();
+    assert!(matches!(err, Error::Io(_)), "{err:?}");
+    assert_eq!(
+        titles(&a),
+        Vec::<String>::new(),
+        "the existing vault is untouched"
+    );
+}
+
+#[test]
+fn after_the_feed_is_lost_every_device_reuploads_and_they_converge() {
+    let dir = tempfile::tempdir().expect("tmp");
+    let a = first_device(dir.path());
+    let mut old = Feed::default();
+    add_task(&a, "from a");
+    push_all(&a, &mut old);
+    let b = joined_from(&a, dir.path(), "b");
+    add_task(&b, "from b");
+    settle(&[&a, &b], &mut old);
+
+    // The zone is deleted. Each device notices, resets, and uses a new feed.
+    let mut feed = Feed::default();
+    add_task(&a, "a, after the loss");
+    for v in [&a, &b] {
+        transport::feed_reset(v).expect("reset");
+        assert!(transport::cursor(v).expect("cursor").is_none());
+    }
+    settle(&[&a, &b], &mut feed);
+
+    let expected = vec!["a, after the loss", "from a", "from b"];
+    for v in [&a, &b] {
+        assert_eq!(titles(v), expected);
+    }
+    // The new feed alone is enough for a device that never saw the old one.
+    let c = joined_from(&a, dir.path(), "c");
+    pull_all(&c, &feed);
+    assert_eq!(titles(&c), expected);
+}
+
+#[test]
+fn a_reset_offers_each_event_once() {
+    let dir = tempfile::tempdir().expect("tmp");
+    let a = first_device(dir.path());
+    let mut old = Feed::default();
+    add_task(&a, "pushed before the loss");
+    push_all(&a, &mut old);
+    add_task(&a, "never pushed");
+    sync::collect_local_changes(&a).expect("collect");
+
+    transport::feed_reset(&a).expect("reset");
+    let mut feed = Feed::default();
+    pull_all(&a, &feed);
+    add_task(&a, "after the reset");
+    push_all(&a, &mut feed);
+
+    let mut ids: Vec<_> = feed_events(&a, &feed)
+        .into_iter()
+        .map(|e| e.event.id)
+        .collect();
+    let total = ids.len();
+    ids.sort();
+    ids.dedup();
+    assert_eq!(ids.len(), total, "no event is offered twice");
+    let c = joined_from(&a, dir.path(), "c");
+    pull_all(&c, &feed);
+    assert_eq!(
+        titles(&c),
+        vec!["after the reset", "never pushed", "pushed before the loss"]
+    );
+}
+
+#[test]
+fn a_reset_recovery_code_is_adopted_by_the_other_device() {
+    let dir = tempfile::tempdir().expect("tmp");
+    let (mut a, old_code) =
+        vault::create(&dir.path().join("a.bregavault"), Some("a")).expect("create");
+    let mut b = joined_from(&a, dir.path(), "b");
+
+    let new_code = a.set_recovery_code().expect("reset");
+    // B receives A's header through header-k and adopts its slot.
+    let sealed = brega_core::vault::seal_header_with_key(a.header(), a.vault_key()).unwrap();
+    let header = brega_core::vault::open_header_with_key(&sealed, &key_of(&b)).unwrap();
+    assert!(b.adopt_recovery_slot(&header).expect("adopt"));
+    assert!(
+        !b.adopt_recovery_slot(&header).expect("again"),
+        "no change twice"
+    );
+
+    assert!(
+        old_code.unwrap(b.header()).is_err(),
+        "the old code is retired"
+    );
+    assert_eq!(
+        new_code.unwrap(b.header()).unwrap().as_secret(),
+        a.vault_key().as_secret()
+    );
+    // It survives reopening.
+    drop(b);
+    let reopened = vault::open_with(
+        &dir.path().join("b.bregavault"),
+        Unlock::Recovery(&new_code),
+    )
+    .expect("open with the new code");
+    assert_eq!(reopened.header().vault_id, a.header().vault_id);
+}
+
+#[test]
+fn a_header_from_another_vault_is_not_adopted() {
+    let dir = tempfile::tempdir().expect("tmp");
+    let mut a = first_device(dir.path());
+    let (other, _) = vault::create(&dir.path().join("other.bregavault"), None).expect("create");
+    let before = a.header().to_bytes();
+    assert!(matches!(
+        a.adopt_recovery_slot(other.header()),
+        Err(Error::InvalidVaultOrCredentials)
+    ));
+    assert_eq!(a.header().to_bytes(), before);
+}

@@ -126,8 +126,10 @@ the feed already has.
 foreground. After local changes it waits for a short debounce. A trigger
 during a round runs one more round after it. Locking stops syncing: a round
 in flight is fenced off by a generation check, so its results and errors are
-dropped. Remote changes don't trigger another round. Production has no
-transport until #274.
+dropped. Remote changes don't trigger another round. The iCloud layout of
+the feed (an explicitly sequenced zone, sealed headers) is
+[ADR-024](ADR-024-icloud-sync-records.md); iCloud change notifications also
+start a round while the app is unlocked.
 
 ## Consequences
 

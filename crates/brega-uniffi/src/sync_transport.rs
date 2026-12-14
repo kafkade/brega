@@ -110,6 +110,14 @@ impl Workspace {
         })
     }
 
+    /// Start over against a feed that doesn't hold this vault's history (it
+    /// was deleted or recreated, or this device just claimed an empty one):
+    /// forget the cursor, relay every event, and push nothing until the
+    /// whole feed has been pulled once (ADR-024).
+    pub fn sync_feed_reset(&self) -> Result<(), BregaError> {
+        self.with_open_vault(|v| transport::feed_reset(v).map_err(Into::into))
+    }
+
     /// Record that the transport stored a blob (pass its `mark`).
     pub fn sync_mark_pushed(&self, mark: BregaSyncPushMark) -> Result<(), BregaError> {
         self.with_open_vault(|v| {
