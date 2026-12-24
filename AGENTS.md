@@ -119,6 +119,10 @@ Terraform in `kafkade/github-infra` (`repos/brega/main.tf`): renaming the `CI`
 job or requiring another check needs a matching change there or PRs stay
 blocked. Flag this whenever you touch CI.
 
+When hosted macOS runners are short of capacity, the macOS jobs can run on the
+maintainer's Mac (repository variable `MACOS_RUNNER`; never for forks):
+[`docs/ci-self-hosted-mac.md`](docs/ci-self-hosted-mac.md).
+
 ## Spec-Driven Workflow
 
 brega uses [Spec Kit](https://github.com/github/spec-kit) v1.5.0 with the
