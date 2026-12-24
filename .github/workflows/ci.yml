@@ -34,7 +34,33 @@ jobs:
       docs: ${{ steps.filter.outputs.docs }}
       web: ${{ steps.filter.outputs.web }}
       app: ${{ steps.filter.outputs.app }}
+      # Labels of the self-hosted Mac for this run, or empty for GitHub's macOS images.
+      local-mac: ${{ steps.runner.outputs.labels }}
     steps:
+      # Temporary fallback when GitHub's macOS runners are short of capacity (see
+      # docs/ci-self-hosted-mac.md): with the repository variable MACOS_RUNNER set to a JSON
+      # list of runner labels, the macOS jobs run there instead. Only pushes to main and pull
+      # requests from this repository's own branches go to it; a fork's pull request runs
+      # its code on GitHub's machines, never on the maintainer's Mac.
+      - name: Choose the macOS runner
+        id: runner
+        env:
+          MACOS_RUNNER: ${{ vars.MACOS_RUNNER }}
+          TRUSTED: ${{ github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository }}
+        run: |
+          if [ -z "$MACOS_RUNNER" ]; then
+            exit 0
+          fi
+          if ! labels=$(jq -ce 'select(type == "array" and length > 0 and all(.[]; type == "string"))' <<<"$MACOS_RUNNER"); then
+            echo "::error::MACOS_RUNNER must be a JSON list of runner labels, for example [\"self-hosted\", \"brega-mac\"]"
+            exit 1
+          fi
+          if [ "$TRUSTED" != true ]; then
+            echo "::notice::A fork's pull request: the macOS jobs run on GitHub's runners."
+            exit 0
+          fi
+          echo "::notice::The macOS jobs run on the self-hosted runner $labels."
+          echo "labels=$labels" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v7
       - uses: dorny/paths-filter@v4
         id: filter
@@ -49,6 +75,7 @@ jobs:
               - 'xtask/**'
             ci:
               - '.github/workflows/**'
+              - '.github/scripts/**'
               - 'rust-toolchain.toml'
               - '.cargo/**'
               - 'scripts/**'
@@ -88,7 +115,8 @@ jobs:
     name: Test
     needs: changes
     if: github.event_name == 'push' || needs.changes.outputs.rust == 'true' || needs.changes.outputs.ci == 'true'
-    runs-on: ${{ matrix.os }}
+    # The macOS leg runs on the self-hosted Mac when `changes` chose it; its name stays.
+    runs-on: ${{ matrix.os == 'macos-latest' && needs.changes.outputs.local-mac && fromJSON(needs.changes.outputs.local-mac) || matrix.os }}
     strategy:
       fail-fast: false
       matrix:
@@ -99,7 +127,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
+      # Not on the self-hosted Mac: the cache would prune that machine's cargo registry and
+      # upload its builds for GitHub's runners to restore (docs/ci-self-hosted-mac.md).
       - uses: Swatinem/rust-cache@v2
+        if: runner.environment != 'self-hosted'
       - run: cargo test --all-features
 
   clippy:
@@ -224,16 +255,20 @@ jobs:
     name: Apple (bindings + app)
     needs: changes
     if: github.event_name == 'push' || needs.changes.outputs.rust == 'true' || needs.changes.outputs.ci == 'true' || needs.changes.outputs.app == 'true'
-    runs-on: macos-latest
+    runs-on: ${{ fromJSON(needs.changes.outputs.local-mac || '"macos-latest"') }}
     # A hung simulator otherwise holds the runner for the 6-hour default.
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
+      - name: Wait for other UI test runs (self-hosted Mac)
+        if: runner.environment == 'self-hosted'
+        run: .github/scripts/wait-for-xcodebuild.sh
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
           targets: aarch64-apple-ios,aarch64-apple-ios-sim,aarch64-apple-darwin,x86_64-apple-darwin
       - uses: Swatinem/rust-cache@v2
+        if: runner.environment != 'self-hosted'
       - name: Generate bindings + build XCFramework
         run: cargo xtask xcframework
       - name: Run BregaSwift tests
@@ -253,13 +288,20 @@ jobs:
       - name: Build and test app (iOS Simulator)
         working-directory: apps/brega
         timeout-minutes: 40
+        env:
+          # On the self-hosted Mac, a simulator only brega's tests use: other projects' UI tests
+          # share the stock iPhones and interrupt each other. Empty: any iPhone, as below.
+          SIMULATOR_NAME: ${{ runner.environment == 'self-hosted' && vars.MACOS_RUNNER_SIMULATOR || '' }}
         run: |
           udid=$(xcrun simctl list devices available -j | python3 -c '
-          import json, sys
+          import json, os, sys
           devs = json.load(sys.stdin)["devices"]
+          name = os.environ["SIMULATOR_NAME"]
           ok = [d["udid"] for rt, ds in sorted(devs.items(), reverse=True)
                 if "iOS-2" in rt and int(rt.split("iOS-")[1].split("-")[0]) >= 26
-                for d in ds if d["name"].startswith("iPhone")]
+                for d in ds
+                if (d["name"] == name if name else d["name"].startswith("iPhone"))]
+          if not ok: sys.exit("No available simulator on iOS 26 or later: " + (name or "any iPhone"))
           print(ok[0])')
           # Boot first and wait, so the first app launch doesn't race a cold
           # simulator ("Timed out while launching application").

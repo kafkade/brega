@@ -240,10 +240,10 @@ Approved by the maintainer ("yes go ahead") after `/speckit-analyze`.
   moves into the MVP. T016 adds quota and outage cases. T038 names the key
   path. Phase 1 ships in slice 3 and doesn't block Phase 2.
 
-### Revision 2 (2026-12-14, proposed): implementation details
+### Revision 2 (2026-12-14, approved): implementation details
 
 Found while implementing slices 1–3. No requirement, ADR decision, or record
-layout changes; awaiting the maintainer's approval.
+layout changes. Approved by the maintainer on 2026-12-14.
 
 - `join_vault_with_code` returns the existing `BregaVaultRecovered` record
   (same fields as the planned `BregaJoined`).
@@ -279,3 +279,4 @@ layout changes; awaiting the maintainer's approval.
 | --- | --- | --- |
 | 2026-12-14 | Plan | Accepted by the maintainer, with ADR-024 accepted. Tasks and implementation not yet authorized. |
 | 2026-12-14 | Implement | Authorized by the maintainer for plan slices 1–3 (every task not blocked on #249). Slice 4 (T025, T030, T044, T045) not authorized. |
+| 2026-12-14 | Revision 2 | Approved by the maintainer. |
