@@ -134,7 +134,7 @@ color alone.
 
 ### Automated audit
 
-`AccessibilityUITests` (UI tests, in CI) adds a task, an area, and a habit,
+`AccessibilityUITests` (UI tests; CI runs them [nightly](ci-jobs.md)) adds a task, an area, and a habit,
 then runs Xcode's accessibility audit on every main screen on iPhone:
 recovery code, Today, Inbox, task details, Lists, Weekly Review, Habits,
 habit details, Timer, Focus (idle and running), and Settings. It runs twice:

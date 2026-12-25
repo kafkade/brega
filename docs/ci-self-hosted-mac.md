@@ -7,7 +7,6 @@ change.
 
 | Workflow | Job | Hosted runner |
 | --- | --- | --- |
-| `ci.yml` | Test (macos-latest) | `macos-latest` |
 | `ci.yml` | Apple (bindings + app) | `macos-latest` |
 
 ## How the switch works
@@ -16,14 +15,17 @@ change.
   unset, the macOS jobs run on GitHub's images. The choice is made once per run (*Detect changes*)
   and logged as a notice.
 - **A fork's pull request always runs on GitHub's runners.** The repository is public, and a
-  self-hosted runner runs a pull request's code as the maintainer's user. Only pushes to `main`
-  and pull requests from this repository's own branches go to the Mac.
+  self-hosted runner runs a pull request's code as the maintainer's user. Only pull requests
+  from this repository's own branches and runs started by hand go to the Mac.
+- **The nightly run always uses GitHub's runners**, and a merge to `main` runs no macOS job
+  ([which jobs run when](ci-jobs.md)).
 - The iOS tests use the simulator named in `MACOS_RUNNER_SIMULATOR`, so other projects' tests
   don't interrupt them. When it's unset they take the newest iPhone, as on hosted runners.
 - Before the Apple job builds, `.github/scripts/wait-for-xcodebuild.sh` waits up to 30 minutes for
   other projects' `xcodebuild test` runs. Concurrent UI test runs fail each other.
 - The Rust build cache is skipped on the Mac: it would prune the runner's cargo registry and
-  upload its builds for GitHub's runners to restore.
+  upload its builds for GitHub's runners to restore. `BregaFFI.xcframework` is still reused when
+  nothing in it changed; its cache is kept apart by Xcode version.
 
 ## Set up the runner (once)
 
@@ -79,7 +81,7 @@ gh variable delete MACOS_RUNNER_SIMULATOR -R kafkade/brega
 
 ## While it's on
 
-- One runner runs one job at a time, so the macOS jobs run one after another.
+- One runner runs one job at a time, so pull requests wait for each other.
 - The macOS unit tests launch Brega.app with a temporary vault (`VaultLocation`), never the one in
   `~/Library/Application Support/brega`.
 - The Mac uses the Xcode it has, which can be newer than the hosted image's. Note it in the pull
