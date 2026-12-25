@@ -122,4 +122,8 @@ skip-tree = []
 unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
-allow-git = []
+# The one approved Git source: kafkade's shared vault packages, by release tag
+# only. Remove it once those crates come from crates.io. Advisory checks can't
+# see crates installed from Git; kafkade-core's own version check covers them.
+required-git-spec = "tag"
+allow-git = ["https://github.com/kafkade/kafkade-core"]
