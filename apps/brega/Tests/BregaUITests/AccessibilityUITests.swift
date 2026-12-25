@@ -2,7 +2,9 @@ import XCTest
 
 /// Accessibility baseline (N-08, #244): Apple's automated audit on every
 /// main screen on iPhone, with some data so lists and rows are populated.
-/// Runs with `-uiTesting`.
+/// Runs with `-uiTesting`. The audit's verdicts vary from run to run, so CI
+/// runs these nightly and by hand, never to decide on a pull request, and
+/// counts only what two attempts report (docs/ci-jobs.md).
 final class AccessibilityUITests: XCTestCase {
     private var auditTypes: XCUIAccessibilityAuditType = .all
 
@@ -150,9 +152,12 @@ final class AccessibilityUITests: XCTestCase {
                     return true
                 }
                 let element = issue.element.map {
-                    "\($0.elementType.rawValue) '\($0.label)' [\($0.identifier)] \($0.frame)"
+                    "\($0.elementType.rawValue) '\($0.label)' [\($0.identifier)] at \($0.frame)"
                 } ?? issue.detailedDescription
-                XCTFail("\(screen): \(issue.compactDescription) — \(element)")
+                let finding = "\(screen): \(issue.compactDescription) — \(element)"
+                // For .github/scripts/run-audits.py.
+                print("AUDIT FINDING: \(finding.replacingOccurrences(of: "\n", with: " "))")
+                XCTFail(finding)
                 return true
             }
         } catch {

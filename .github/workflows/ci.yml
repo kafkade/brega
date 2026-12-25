@@ -5,10 +5,18 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  # Everything, at night (09:51 UTC) when main changed. Failures open an issue ("Nightly report"
+  # below). By hand, for a branch or a release commit: `gh workflow run ci.yml --ref <branch>`.
+  # See docs/ci-jobs.md.
+  schedule:
+    - cron: "51 9 * * *"
+  workflow_dispatch:
 
+# A newer push to a pull request supersedes its running checks. Other runs get their own group
+# (event and commit), so none is cancelled or replaced while pending.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -19,36 +27,44 @@ env:
   RUST_TOOLCHAIN: "1.95.0"
 
 jobs:
+  # Only runs on main save the Rust caches (`save-if`), and every pull request reads them: the
+  # copies each one saved filled GitHub's 10 GB per repository and pushed main's out.
+
   # ── Change detection ─────────────────────────────────────────────────────────
-  # Determines which component groups were modified so downstream jobs can skip
-  # irrelevant work on PRs.  Push-to-main always runs everything.
+  # Decides which jobs run (docs/ci-jobs.md). On PRs, from what changed. A push to main runs
+  # everything except the Apple job, which its PR already ran on the same files.
   changes:
     name: Detect changes
     runs-on: ubuntu-latest
     permissions:
+      actions: read
       contents: read
       pull-requests: read
     outputs:
-      rust: ${{ steps.filter.outputs.rust }}
-      ci: ${{ steps.filter.outputs.ci }}
-      docs: ${{ steps.filter.outputs.docs }}
-      web: ${{ steps.filter.outputs.web }}
-      app: ${{ steps.filter.outputs.app }}
+      # Each is exactly "true" or "false"; anything else fails `CI`.
+      rust: ${{ steps.plan.outputs.rust }}
+      docs: ${{ steps.plan.outputs.docs }}
+      web: ${{ steps.plan.outputs.web }}
+      apple: ${{ steps.plan.outputs.apple }}
+      # Whether the Apple job tests the Rust crates and audits accessibility too.
+      apple-rust: ${{ steps.plan.outputs.apple-rust }}
+      audits: ${{ steps.plan.outputs.audits }}
       # Labels of the self-hosted Mac for this run, or empty for GitHub's macOS images.
       local-mac: ${{ steps.runner.outputs.labels }}
     steps:
       # Temporary fallback when GitHub's macOS runners are short of capacity (see
       # docs/ci-self-hosted-mac.md): with the repository variable MACOS_RUNNER set to a JSON
-      # list of runner labels, the macOS jobs run there instead. Only pushes to main and pull
+      # list of runner labels, the macOS jobs run there instead. Only manual runs and pull
       # requests from this repository's own branches go to it; a fork's pull request runs
-      # its code on GitHub's machines, never on the maintainer's Mac.
+      # its code on GitHub's machines, never on the maintainer's Mac. So does the nightly run.
       - name: Choose the macOS runner
         id: runner
         env:
           MACOS_RUNNER: ${{ vars.MACOS_RUNNER }}
-          TRUSTED: ${{ github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository }}
+          EVENT: ${{ github.event_name }}
+          TRUSTED: ${{ github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository }}
         run: |
-          if [ -z "$MACOS_RUNNER" ]; then
+          if [ -z "$MACOS_RUNNER" ] || [ "$EVENT" = push ] || [ "$EVENT" = schedule ]; then
             exit 0
           fi
           if ! labels=$(jq -ce 'select(type == "array" and length > 0 and all(.[]; type == "string"))' <<<"$MACOS_RUNNER"); then
@@ -64,21 +80,40 @@ jobs:
       - uses: actions/checkout@v7
       - uses: dorny/paths-filter@v4
         id: filter
+        # Other events don't look at what changed.
+        if: github.event_name == 'pull_request'
         with:
           filters: |
-            rust:
-              - 'crates/**'
-              - 'bindings/**'
-              - 'Cargo.*'
-              - 'deny.toml'
-              - 'dist-workspace.toml'
-              - 'xtask/**'
-            ci:
+            ci: &ci
               - '.github/workflows/**'
               - '.github/scripts/**'
               - 'rust-toolchain.toml'
               - '.cargo/**'
               - 'scripts/**'
+            rust:
+              - *ci
+              - 'crates/**'
+              - 'Cargo.*'
+              - 'deny.toml'
+              - 'dist-workspace.toml'
+              - 'xtask/**'
+            # The workspace's default-members and what brega-uniffi links: not the dormant
+            # crates, which the app doesn't contain.
+            apple-rust: &apple-rust
+              - *ci
+              - 'crates/brega-account/**'
+              - 'crates/brega-core/**'
+              - 'crates/brega-crypto/**'
+              - 'crates/brega-parse/**'
+              - 'crates/brega-storage/**'
+              - 'crates/brega-sync/**'
+              - 'crates/brega-uniffi/**'
+              - 'Cargo.*'
+              - 'xtask/**'
+            apple:
+              - *apple-rust
+              - 'apps/brega/**'
+              - 'bindings/**'
             # Spec Kit paths are documentation only: they never trigger the
             # Rust, app, or web jobs.
             docs:
@@ -87,12 +122,57 @@ jobs:
               - 'specs/**'
               - '.specify/**'
               - '.claude/**'
-            app:
-              - 'apps/brega/**'
             web:
+              - *ci
               - 'apps/web/**'
               - 'crates/brega-wasm/**'
               - 'crates/brega-account/**'
+      # A nightly run of a commit that a nightly or manual run already passed has nothing new
+      # to test. (A push run doesn't count: it leaves out the jobs that need a Mac.)
+      - name: Look for an earlier full run of this commit
+        id: earlier
+        if: github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          passed=$(gh api -X GET "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs" \
+            -f head_sha="$GITHUB_SHA" -f status=success -f per_page=100 \
+            --jq '[.workflow_runs[] | select(.event == "schedule" or .event == "workflow_dispatch")][0].html_url // ""')
+          if [ -n "$passed" ]; then
+            echo "::notice::main hasn't changed since the full run $passed; nothing to test."
+            echo "passed=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Decide which jobs run
+        id: plan
+        env:
+          EVENT: ${{ github.event_name }}
+          PASSED: ${{ steps.earlier.outputs.passed }}
+          RUST: ${{ steps.filter.outputs.rust }}
+          DOCS: ${{ steps.filter.outputs.docs }}
+          WEB: ${{ steps.filter.outputs.web }}
+          APPLE: ${{ steps.filter.outputs.apple }}
+          APPLE_RUST: ${{ steps.filter.outputs.apple-rust }}
+        run: |
+          flag() {
+            if [ "$EVENT" != pull_request ]; then
+              if [ "$PASSED" = true ]; then echo false; else echo true; fi
+            elif [ "$1" = true ] || [ "$1" = false ]; then echo "$1"
+            else echo invalid
+            fi
+          }
+          # A merge leaves main with exactly the files its pull request tested: the branch rules
+          # require it to be up to date.
+          on_a_mac() { if [ "$EVENT" = push ]; then echo false; else flag "$1"; fi; }
+          {
+            echo "rust=$(flag "$RUST")"
+            echo "docs=$(flag "$DOCS")"
+            echo "web=$(flag "$WEB")"
+            echo "apple=$(on_a_mac "$APPLE")"
+            echo "apple-rust=$(on_a_mac "$APPLE_RUST")"
+            # Their verdicts vary from run to run, so they never decide on a pull request.
+            if [ "$EVENT" = pull_request ]; then echo "audits=false"; else echo "audits=$(on_a_mac)"; fi
+          } | tee -a "$GITHUB_OUTPUT"
 
   # ── Rust checks ──────────────────────────────────────────────────────────────
   # Gating Rust jobs cover the workspace `default-members` (the crates the v1
@@ -101,7 +181,7 @@ jobs:
   check:
     name: Check
     needs: changes
-    if: github.event_name == 'push' || needs.changes.outputs.rust == 'true' || needs.changes.outputs.ci == 'true'
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -109,34 +189,30 @@ jobs:
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo check --all-features --all-targets
 
+  # The same tests run on a Mac in the `apple` job, so one Mac is enough per run.
   test:
-    name: Test
+    name: Test (ubuntu-latest)
     needs: changes
-    if: github.event_name == 'push' || needs.changes.outputs.rust == 'true' || needs.changes.outputs.ci == 'true'
-    # The macOS leg runs on the self-hosted Mac when `changes` chose it; its name stays.
-    runs-on: ${{ matrix.os == 'macos-latest' && needs.changes.outputs.local-mac && fromJSON(needs.changes.outputs.local-mac) || matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        # v1 ships on iPhone and Mac only; Windows was for the dormant CLI.
-        os: [ubuntu-latest, macos-latest]
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
-      # Not on the self-hosted Mac: the cache would prune that machine's cargo registry and
-      # upload its builds for GitHub's runners to restore (docs/ci-self-hosted-mac.md).
       - uses: Swatinem/rust-cache@v2
-        if: runner.environment != 'self-hosted'
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo test --all-features
 
   clippy:
     name: Clippy
     needs: changes
-    if: github.event_name == 'push' || needs.changes.outputs.rust == 'true' || needs.changes.outputs.ci == 'true'
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -145,12 +221,14 @@ jobs:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
           components: clippy
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo clippy --all-features --all-targets -- -D warnings
 
   fmt:
     name: Formatting
     needs: changes
-    if: github.event_name == 'push' || needs.changes.outputs.rust == 'true' || needs.changes.outputs.ci == 'true'
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -163,7 +241,7 @@ jobs:
   wasm:
     name: WASM build
     needs: changes
-    if: github.event_name == 'push' || needs.changes.outputs.rust == 'true' || needs.changes.outputs.ci == 'true'
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -174,6 +252,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: wasm
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       # Smoke test: verify brega-core compiles to WASM.
       # Size gate (2 MB budget) will be added when brega-core gains cdylib
       # support and wasm-bindgen bindings.
@@ -182,7 +261,7 @@ jobs:
   msrv:
     name: MSRV (1.95)
     needs: changes
-    if: github.event_name == 'push' || needs.changes.outputs.rust == 'true' || needs.changes.outputs.ci == 'true'
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -190,12 +269,13 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: msrv
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo check --all-features
 
   deny:
     name: cargo-deny
     needs: changes
-    if: github.event_name == 'push' || needs.changes.outputs.rust == 'true' || needs.changes.outputs.ci == 'true'
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -209,7 +289,7 @@ jobs:
   markdownlint:
     name: Markdown lint
     needs: changes
-    if: github.event_name == 'push' || needs.changes.outputs.docs == 'true'
+    if: needs.changes.outputs.docs == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -223,7 +303,7 @@ jobs:
   coverage:
     name: Code coverage (Linux)
     needs: changes
-    if: github.event_name == 'push' || needs.changes.outputs.rust == 'true' || needs.changes.outputs.ci == 'true'
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     continue-on-error: true
     steps:
@@ -233,6 +313,8 @@ jobs:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
           components: llvm-tools-preview
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Install cargo-llvm-cov
         uses: taiki-e/install-action@v2
         with:
@@ -254,10 +336,14 @@ jobs:
   apple:
     name: Apple (bindings + app)
     needs: changes
-    if: github.event_name == 'push' || needs.changes.outputs.rust == 'true' || needs.changes.outputs.ci == 'true' || needs.changes.outputs.app == 'true'
+    if: needs.changes.outputs.apple == 'true'
     runs-on: ${{ fromJSON(needs.changes.outputs.local-mac || '"macos-latest"') }}
-    # A hung simulator otherwise holds the runner for the 6-hour default.
-    timeout-minutes: 60
+    # A pull request took up to 35 minutes; the rest is for the audits, which run twice if they
+    # fail, and a slow runner.
+    timeout-minutes: 80
+    outputs:
+      audits: ${{ steps.audits.outputs.result }}
+      audit-findings: ${{ steps.audits.outputs.findings }}
     steps:
       - uses: actions/checkout@v7
       - name: Wait for other UI test runs (self-hosted Mac)
@@ -267,9 +353,47 @@ jobs:
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
           targets: aarch64-apple-ios,aarch64-apple-ios-sim,aarch64-apple-darwin,x86_64-apple-darwin
+      # It takes minutes to boot, which the Rust build can use.
+      - name: Boot the iOS Simulator (background)
+        env:
+          # On the self-hosted Mac, a simulator only brega's tests use: other projects' UI tests
+          # share the stock iPhones and interrupt each other. Empty: any iPhone.
+          SIMULATOR_NAME: ${{ runner.environment == 'self-hosted' && vars.MACOS_RUNNER_SIMULATOR || '' }}
+        run: |
+          udid=$(.github/scripts/boot-simulator.sh "$SIMULATOR_NAME")
+          echo "SIMULATOR_UDID=$udid" >> "$GITHUB_ENV"
+      - name: Xcode version
+        id: xcode
+        run: |
+          xcodebuild -version
+          echo "build=$(xcodebuild -version | awk 'END {print $NF}')" >> "$GITHUB_OUTPUT"
+      # The same sources and compilers give the same framework, so a change to the app alone
+      # reuses it. The dormant crates aren't in it.
+      - name: Reuse BregaFFI.xcframework if its sources haven't changed
+        id: framework
+        uses: actions/cache@v6
+        with:
+          path: |
+            bindings/swift/BregaFFI.xcframework
+            bindings/swift/Sources/BregaFFI/brega_uniffi.swift
+          key: >-
+            brega-xcframework-rust${{ env.RUST_TOOLCHAIN }}-xcode${{ steps.xcode.outputs.build }}-${{
+            hashFiles('crates/brega-account/**', 'crates/brega-core/**', 'crates/brega-crypto/**',
+            'crates/brega-storage/**', 'crates/brega-sync/**', 'crates/brega-uniffi/**',
+            'Cargo.toml', 'Cargo.lock', 'xtask/**', '.cargo/**', 'rust-toolchain.toml') }}
+      # Not on the self-hosted Mac: the cache would prune that machine's cargo registry and
+      # upload its builds for GitHub's runners to restore (docs/ci-self-hosted-mac.md).
       - uses: Swatinem/rust-cache@v2
-        if: runner.environment != 'self-hosted'
+        if: >-
+          runner.environment != 'self-hosted' &&
+          (needs.changes.outputs.apple-rust == 'true' || steps.framework.outputs.cache-hit != 'true')
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Rust tests (macOS)
+        if: needs.changes.outputs.apple-rust == 'true'
+        run: cargo test --all-features
       - name: Generate bindings + build XCFramework
+        if: steps.framework.outputs.cache-hit != 'true'
         run: cargo xtask xcframework
       - name: Run BregaSwift tests
         run: swift test
@@ -277,7 +401,6 @@ jobs:
       - name: Generate app project
         working-directory: apps/brega
         run: |
-          xcodebuild -version
           brew install xcodegen
           xcodegen generate
       - name: Build and test app (macOS)
@@ -288,39 +411,51 @@ jobs:
       - name: Build and test app (iOS Simulator)
         working-directory: apps/brega
         timeout-minutes: 40
-        env:
-          # On the self-hosted Mac, a simulator only brega's tests use: other projects' UI tests
-          # share the stock iPhones and interrupt each other. Empty: any iPhone, as below.
-          SIMULATOR_NAME: ${{ runner.environment == 'self-hosted' && vars.MACOS_RUNNER_SIMULATOR || '' }}
         run: |
-          udid=$(xcrun simctl list devices available -j | python3 -c '
-          import json, os, sys
-          devs = json.load(sys.stdin)["devices"]
-          name = os.environ["SIMULATOR_NAME"]
-          ok = [d["udid"] for rt, ds in sorted(devs.items(), reverse=True)
-                if "iOS-2" in rt and int(rt.split("iOS-")[1].split("-")[0]) >= 26
-                for d in ds
-                if (d["name"] == name if name else d["name"].startswith("iPhone"))]
-          if not ok: sys.exit("No available simulator on iOS 26 or later: " + (name or "any iPhone"))
-          print(ok[0])')
-          # Boot first and wait, so the first app launch doesn't race a cold
-          # simulator ("Timed out while launching application").
-          xcrun simctl boot "$udid" || true
-          xcrun simctl bootstatus "$udid" -b
+          # Wait for it, so the first app launch doesn't race a cold simulator ("Timed out while
+          # launching application").
+          xcrun simctl bootstatus "$SIMULATOR_UDID" -b
           # A hung test fails after 10 minutes instead of stalling the job.
           limits=(-test-timeouts-enabled YES -maximum-test-execution-time-allowance 600)
-          xcodebuild test -project Brega.xcodeproj -scheme Brega -destination "id=$udid" "${limits[@]}"
+          xcodebuild test -project Brega.xcodeproj -scheme Brega \
+            -destination "id=$SIMULATOR_UDID" "${limits[@]}"
           # UI tests drive the simulator and occasionally fail to launch the
-          # app on hosted runners; retry a failed test once.
-          xcodebuild test -project Brega.xcodeproj -scheme BregaUITests -destination "id=$udid" \
-            "${limits[@]}" -retry-tests-on-failure -test-iterations 2
+          # app on hosted runners; retry a failed test once. The accessibility
+          # audits run on their own, below.
+          xcodebuild test -project Brega.xcodeproj -scheme BregaUITests \
+            -destination "id=$SIMULATOR_UDID" "${limits[@]}" \
+            -skip-testing:BregaUITests/AccessibilityUITests \
+            -retry-tests-on-failure -test-iterations 2
+      # Never fails this job: their verdicts vary from run to run, so *Accessibility audits*
+      # reports them (docs/ci-jobs.md).
+      - name: Accessibility audits
+        id: audits
+        if: ${{ !cancelled() && needs.changes.outputs.audits == 'true' }}
+        continue-on-error: true
+        working-directory: apps/brega
+        run: |
+          if [ "$RUNNER_ENVIRONMENT" = self-hosted ]; then
+            "$GITHUB_WORKSPACE/.github/scripts/wait-for-xcodebuild.sh"
+          fi
+          "$GITHUB_WORKSPACE/.github/scripts/run-audits.py" --out "$RUNNER_TEMP/audits" \
+            --tests BregaUITests/AccessibilityUITests -- \
+            xcodebuild test -project Brega.xcodeproj -scheme BregaUITests \
+            -destination "id=$SIMULATOR_UDID" \
+            -test-timeouts-enabled YES -maximum-test-execution-time-allowance 600
+      - name: Upload the audits' results
+        if: ${{ !cancelled() && steps.audits.outcome == 'failure' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: brega-accessibility-audits
+          path: ${{ runner.temp }}/audits
+          retention-days: 7
 
   # Non-gating: dormant crates and tools (docs/release-v1.md, #232). A failure
   # here shows on the PR but doesn't block it.
   dormant:
     name: Dormant crates
     needs: changes
-    if: github.event_name == 'push' || needs.changes.outputs.rust == 'true' || needs.changes.outputs.ci == 'true'
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -331,6 +466,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: dormant
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Clippy (whole workspace)
         run: cargo clippy --workspace --all-features --all-targets -- -D warnings
       - name: Test dormant crates
@@ -344,7 +480,7 @@ jobs:
   web:
     name: Web build
     needs: changes
-    if: github.event_name == 'push' || needs.changes.outputs.web == 'true' || needs.changes.outputs.ci == 'true'
+    if: needs.changes.outputs.web == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -355,6 +491,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: web-wasm
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Install wasm-pack
         run: cargo install wasm-pack --locked
       - name: Build WASM package
@@ -376,8 +513,8 @@ jobs:
 
   # ── Summary gate ─────────────────────────────────────────────────────────────
   # Single required status check for branch protection / auto-merge.
-  # Downstream jobs may be skipped (path filters) — that is OK; only failures
-  # or cancellations block.  `coverage`, `dormant`, and `web` are deliberately
+  # Downstream jobs may be skipped when `changes` decided so; failures and
+  # cancellations block.  `coverage`, `dormant`, and `web` are deliberately
   # not in `needs`. The ruleset in kafkade/github-infra (repos/brega/main.tf)
   # requires only this job's `CI` check.
   ci:
@@ -386,8 +523,87 @@ jobs:
     needs: [changes, check, test, clippy, fmt, wasm, msrv, deny, markdownlint, apple]
     runs-on: ubuntu-latest
     steps:
-      - name: Fail if any dependency failed
-        if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
-        run: exit 1
-      - name: All checks passed
-        run: echo "All CI checks passed"
+      # Fails closed. `changes` must succeed, and a job may be skipped only when its own output
+      # of `changes` is "false": a failed, cancelled, or missing result, or a renamed output,
+      # fails the gate.
+      - name: Check every needed job
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<<"$NEEDS"
+          jq -e '
+            . as $needs
+            # The output of `changes` that decides whether each job runs.
+            | {
+                "check": "rust", "test": "rust", "clippy": "rust", "fmt": "rust",
+                "wasm": "rust", "msrv": "rust", "deny": "rust",
+                "markdownlint": "docs", "apple": "apple"
+              } as $decides
+            | ($needs.changes.result == "success")
+              and ([$needs | keys[] | select(. != "changes")] == ($decides | keys))
+              and ($decides | to_entries | all(
+                  $needs[.key].result == "success"
+                  or ($needs[.key].result == "skipped" and $needs.changes.outputs[.value] == "false")))
+          ' <<<"$NEEDS" > /dev/null
+
+  # Nobody watches the nightly run: a failure opens an issue (or adds to the open one), and
+  # the next night that passes closes it. Not a gate.
+  nightly-report:
+    name: Nightly report
+    if: always() && github.event_name == 'schedule'
+    needs: [ci, changes, apple, dormant, web]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: Open, update or close the issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RESULT: ${{ needs.ci.result }}
+          JOBS: "Apple: ${{ needs.apple.result }}; non-gating: Dormant crates ${{ needs.dormant.result }}, Web build ${{ needs.web.result }}"
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}
+          TITLE: "Nightly CI failed on main"
+        run: |
+          set -euo pipefail
+          issue=$(gh issue list --state open --label ci --limit 100 --json number,title \
+            --jq "[.[] | select(.title == \"$TITLE\")][0].number // \"\"")
+          if [ "$RESULT" = success ]; then
+            if [ -n "$issue" ]; then
+              gh issue close "$issue" --comment "Passed on \`${GITHUB_SHA:0:7}\`: $RUN"
+            fi
+            exit 0
+          fi
+          body="The full run failed on \`${GITHUB_SHA:0:7}\` ($JOBS): $RUN
+
+          Pull requests run only the jobs their changes can affect, so the cause can be any change merged since the last nightly run that passed, or a new Xcode version. \"cancelled\" usually means that no Mac was free; those jobs are retried up to twice, and this issue closes by itself when a run passes. See docs/ci-jobs.md."
+          if [ -n "$issue" ]; then
+            gh issue comment "$issue" --body "$body"
+          else
+            gh issue create --title "$TITLE" --label ci --body "$body"
+          fi
+
+  # What the accessibility audits found, apart from the other tests: a failure marks the run
+  # (and so a release commit) but isn't in `ci.needs`, and has its own nightly issue.
+  accessibility:
+    name: Accessibility audits
+    if: ${{ !cancelled() && needs.changes.outputs.audits == 'true' }}
+    needs: [changes, apple]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v7
+      - name: Report them
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          EVENT: ${{ github.event_name }}
+          IOS_JOB: ${{ needs.apple.result }}
+          IOS_RESULT: ${{ needs.apple.outputs.audits }}
+          IOS_FINDINGS: ${{ needs.apple.outputs.audit-findings }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}
+        run: .github/scripts/report-audits.sh
