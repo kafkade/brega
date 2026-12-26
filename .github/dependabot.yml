@@ -12,6 +12,11 @@ updates:
     labels:
       - "dependencies"
     open-pull-requests-limit: 10
+    ignore:
+      # Needs Rust 1.98, newer than rust-toolchain.toml. Remove together with
+      # the version cap in Cargo.toml once the toolchain pin reaches 1.98.
+      - dependency-name: "printpdf"
+        versions: [">=0.13.3"]
     groups:
       cargo:
         patterns:
