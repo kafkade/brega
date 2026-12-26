@@ -117,7 +117,20 @@ required check (repository ruleset), so the jobs it depends on can change
 freely as long as they stay in its `needs`. The ruleset is managed by
 Terraform in `kafkade/github-infra` (`repos/brega/main.tf`): renaming the `CI`
 job or requiring another check needs a matching change there or PRs stay
-blocked. Flag this whenever you touch CI.
+blocked. Flag this whenever you touch CI. `CI` fails closed: a job may be
+skipped only when its own output of `changes` is `false`.
+
+The Apple job runs on pull requests, nightly, and by hand, not on pushes to
+`main`: the branch rules require pull requests to be up to date, so a merge has
+been tested already. Apple's accessibility audits run only nightly and by hand,
+and never block a pull request, because their verdicts can vary from run to
+run. A full run must have passed on a release commit:
+[`docs/ci-jobs.md`](docs/ci-jobs.md). `ci-retry.yml` (not a required check)
+reruns jobs that never got a Mac.
+
+When hosted macOS runners are short of capacity, the macOS jobs can run on the
+maintainer's Mac (repository variable `MACOS_RUNNER`; never for forks):
+[`docs/ci-self-hosted-mac.md`](docs/ci-self-hosted-mac.md).
 
 ## Spec-Driven Workflow
 

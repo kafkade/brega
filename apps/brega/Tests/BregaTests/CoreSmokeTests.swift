@@ -22,8 +22,18 @@ final class CoreSmokeTests: XCTestCase {
     }
 
     func testVaultLivesInApplicationSupport() {
-        let path = VaultLocation.vaultPath()
-        XCTAssertTrue(path.hasSuffix("brega/brega.bregavault"))
-        XCTAssertTrue(path.contains("Application Support"))
+        // As when the owner opens the app: no XCTest in the environment.
+        let path = VaultLocation.directory(environment: [:]).path
+        XCTAssertTrue(path.hasSuffix("Application Support/brega"), path)
+    }
+
+    /// The app that hosts these tests must never look at the owner's vault: on the Mac it
+    /// isn't sandboxed, so the default location is the real one.
+    @MainActor
+    func testHostUsesATemporaryVault() {
+        let state = AppState()
+        XCTAssertTrue(state.vaultPath.hasPrefix(FileManager.default.temporaryDirectory.path), state.vaultPath)
+        XCTAssertEqual(state.phase, .welcome, "found a vault")
+        XCTAssertEqual(VaultLocation.vaultPath(), state.vaultPath, "one location per launch")
     }
 }
