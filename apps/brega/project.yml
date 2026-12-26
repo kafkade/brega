@@ -17,6 +17,10 @@ options:
   generateEmptyDirectories: true
 
 packages:
+  # Rehearsal only: this branch is never merged.
+  KafkadeKit:
+    url: https://github.com/kafkade/kafkade-core
+    exactVersion: 0.0.1
   BregaBindings:
     path: ../../bindings/swift
 
@@ -42,6 +46,8 @@ targets:
     sources:
       - path: Sources/Brega
     dependencies:
+      - package: KafkadeKit
+        product: KafkadeRehearsal
       - package: BregaBindings
         product: BregaSwift
     settings:

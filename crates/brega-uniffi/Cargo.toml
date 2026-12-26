@@ -46,6 +46,8 @@ panic = "deny"
 todo = "deny"
 
 [dependencies]
+# Rehearsal only: this branch is never merged.
+kafkade-rehearsal = { workspace = true }
 brega-core = { workspace = true }
 brega-crypto = { workspace = true }
 brega-storage = { workspace = true }

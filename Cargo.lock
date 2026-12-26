@@ -901,6 +901,7 @@ dependencies = [
  "brega-crypto",
  "brega-storage",
  "brega-sync",
+ "kafkade-rehearsal",
  "rusqlite",
  "serde_json",
  "tempfile",
@@ -2550,6 +2551,11 @@ dependencies = [
  "once_cell",
  "wasm-bindgen",
 ]
+
+[[package]]
+name = "kafkade-rehearsal"
+version = "0.0.1"
+source = "git+https://github.com/kafkade/kafkade-core?tag=v0.0.1#022ae9db12f84b3afc6d1515c894150d84a55bfa"
 
 [[package]]
 name = "kasuari"

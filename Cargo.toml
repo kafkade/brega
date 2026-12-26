@@ -42,6 +42,8 @@ authors = ["The brega authors"]
 # Kept intentionally small for the foundation phase; expand as real
 # implementation lands.
 [workspace.dependencies]
+# Rehearsal only: this branch is never merged.
+kafkade-rehearsal = { git = "https://github.com/kafkade/kafkade-core", tag = "v0.0.1", version = "0.0.1" }
 brega-core = { path = "crates/brega-core", version = "0.5.0" }
 brega-crypto = { path = "crates/brega-crypto", version = "0.5.0" }
 brega-account = { path = "crates/brega-account", version = "0.5.0" }
