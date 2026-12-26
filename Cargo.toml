@@ -129,7 +129,10 @@ keyring = { version = "3", features = [
     "async-io",
 ] }
 qrcode = "0.15"
-printpdf = "0.13"
+# printpdf 0.13.3+ needs Rust 1.98 (azul-css uses `Option::map_or_default`)
+# without declaring it. Lift the cap, and the ignore in .github/dependabot.yml,
+# when the toolchain pin reaches 1.98.
+printpdf = ">=0.13.1, <0.13.3"
 # No-echo password entry for the CLI first-run onboarding gate (#198).
 rpassword = "7"
 
