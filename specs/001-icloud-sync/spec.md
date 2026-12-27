@@ -4,7 +4,7 @@
 
 **Created**: 2026-12-14
 
-**Status**: Accepted 2026-12-14 (D1: B, D2: B, D3: A, D4: A, D5: A). Plan accepted 2026-12-14 ([plan.md](plan.md)); slices 1–3 implemented 2026-12-14, slice 4 blocked on #249.
+**Status**: Accepted 2026-12-14 (D1: B, D2: B, D3: A, D4: A, D5: A). Plan accepted 2026-12-14 ([plan.md](plan.md)); slices 1–3 implemented 2026-12-14, slice 4 blocked on #249. D1 and User Story 1's join without a code replaced 2026-12-26 by [ADR-025](../../docs/adr/ADR-025-shared-kafkade-vault-format.md); see [D1](#d1-how-a-fresh-device-finds-the-vault-and-gets-its-key-header).
 
 **Input**: User description: "Start with #274": the parts of #274 that need a
 design. These are the CloudKit transport for the sync loop from #242, a second
@@ -22,6 +22,12 @@ Apple ID, first launch finds the vault in iCloud. After the owner confirms
 with Touch ID (or the Mac password), the Mac opens the same vault and shows
 everything already on the iPhone. No recovery code is needed, and no second
 vault is created.
+
+*Replaced 2026-12-26 ([ADR-025](../../docs/adr/ADR-025-shared-kafkade-vault-format.md)
+D-04): by default the sync key isn't in iCloud Keychain, so the Mac joins by
+scanning or typing the recovery code, or by scanning a QR code from the
+iPhone. It joins without either only if the owner turned on iCloud Keychain.
+No second vault is created either way.*
 
 **Why this priority**: Without it each device creates its own vault, and no
 amount of syncing makes them one. Every other story depends on both devices
@@ -371,6 +377,17 @@ only ciphertext.
   extra work is contained in the core. Record the format in an ADR during
   planning.
 - **Status**: Decided 2026-12-14 by the maintainer: B
+- **Replaced**: 2026-12-26 (maintainer), by
+  [ADR-025](../../docs/adr/ADR-025-shared-kafkade-vault-format.md), when brega
+  adopted the shared
+  [kafkade vault format](https://github.com/kafkade/kafkade-core/blob/main/docs/vault-format.md).
+  There is no vault key or vault header to seal. A fresh device finds the
+  library through the `p` pointer and joins with the recovery code or a
+  device QR code
+  ([where a library lives](https://github.com/kafkade/kafkade-core/blob/main/docs/vault-format.md#where-a-library-lives)).
+  iCloud still holds only ciphertext. This lands in kafkade-core's Phase 3.
+  D2 to D5 are unchanged. The plan, contracts and tasks record the build
+  under the original D1.
 
 ### D2: How changes from the other device arrive while the app is open
 
@@ -437,3 +454,4 @@ only ciphertext.
 | Date | Gate | Decision |
 | --- | --- | --- |
 | 2026-12-14 | Spec | Approved by the maintainer with D1: B, D2: B, D3: A, D4: A, D5: A. Planning not yet authorized. |
+| 2026-12-26 | D1, User Story 1 | Replaced by the maintainer with the shared vault format (ADR-025). |

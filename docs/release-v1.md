@@ -32,13 +32,13 @@ reference them.
 
 | ID | Journey | Boundary |
 | --- | --- | --- |
-| J1 | First launch creates a vault, stores its key, shows the recovery kit once, then unlocks with Face ID / Touch ID. | No account, email, or server. |
+| J1 | First launch creates an always-encrypted vault with a device-only key, then unlocks with Face ID / Touch ID. Turning on sync shows the recovery code once (ADR-025). | No account, email, or server. |
 | J2 | Capture a task, see Inbox/Today, complete it. | Title, notes, due date, planned day, estimate, area. No projects or tags. |
 | J3 | Focus on a task with a countdown and end notification; focused time is logged. | Credited time = actual elapsed focus time. |
 | J4 | Start/stop a timer on a task; see today's and this week's time. | Per-task and per-area totals. |
 | J5 | Create a habit, log it, see the streak. | Daily cadence only. |
 | J6 | Edits on the iPhone appear on the Mac and back, including offline edits on both. | Same Apple ID, CloudKit private database, ciphertext only. |
-| J7 | Recover the vault on a fresh device from the recovery kit. | No server-side recovery. |
+| J7 | Recover the vault on a fresh device with the recovery code and the iCloud copy, or from an encrypted backup and its passphrase (ADR-025). | No server-side recovery. |
 | J8 | Estimate tasks, give areas weekly budgets, open the Weekly Review. | Single-number estimates; unestimated tasks are counted, not guessed. |
 
 ## Requirements
@@ -47,15 +47,15 @@ reference them.
 
 | ID | Requirement | Acceptance criteria |
 | --- | --- | --- |
-| R-01 | Vault creation and unlock (J1) | Fresh install creates a vault and shows the recovery kit once with an explicit "saved" confirmation; relaunch unlocks with biometrics; cancel or failure leaves data inaccessible. |
+| R-01 | Vault creation and unlock (J1) | Amended 2026-12-26 by ADR-025. Fresh install creates a vault, always encrypted with a random device-only key and opened by kafkade-core's shared safe-opening rules; there is no setting to turn encryption off and no fallback to an unencrypted vault; a missing key or a failed key check never creates, resets or replaces a vault; relaunch unlocks with biometrics; cancel or failure leaves data inaccessible. Turning on sync shows the shared recovery code once, and the owner types it back. |
 | R-02 | Tasks (J2) | Create, edit, complete, delete; set or clear a planned day (existing `scheduled_for`); Inbox and Today lists; data survives relaunch. |
 | R-03 | Focus (J3) | Countdown continues while backgrounded; local notification at the end; pause and stop; the logged time block equals actual elapsed focus time (±1 s). |
 | R-04 | Time tracking (J4) | At most one running timer; starting another stops the first; per-task and daily/weekly totals. |
 | R-05 | Cross-domain links | Completing a task stops its running timer/focus; a completed focus session creates a time block linked to the task; a habit can opt in to "focus sessions count toward this habit". |
 | R-06 | Habits (J5) | Create/archive, log once per day, current and best streak correct across day boundaries and time zones. |
-| R-07 | iCloud sync (J6) | Changes appear on the other device once both are online; offline edits on both converge; no data lost; concurrent same-field edits merge automatically (latest edit wins, the other value kept in history). |
-| R-08 | Recovery (J7) | Recovery kit plus iCloud data, or an encrypted backup, restores a working vault on a new device. |
-| R-09 | Encrypted backup | Manual encrypted backup to Files; restore verified. |
+| R-07 | iCloud sync (J6) | Changes appear on the other device once both are online; offline edits on both converge; no data lost; concurrent same-field edits merge automatically (latest edit wins, the other value kept in history). Amended 2026-12-26 by ADR-025: records are the shared kafkade sealed records; the sync key stays out of iCloud Keychain unless the owner turns that on; a second device joins with the recovery code or a QR code from a device already set up. |
+| R-08 | Recovery (J7) | The recovery code plus the iCloud copy, or an encrypted backup and its passphrase, restores a working vault on a new device (amended 2026-12-26 by ADR-025). |
+| R-09 | Encrypted backup | Manual encrypted backup to Files; restore verified. Amended 2026-12-26 by ADR-025: the backup is the shared kafkade backup file (age with a passphrase); a restore goes into a new vault beside the current one, is checked, then switched in one step, with no link to sync. |
 | R-10 | Task effort estimate | Optional minutes, entered as `90m`, `1h30m`, `2h`; zero/negative rejected; syncs. |
 | R-11 | Areas with weekly budget | Create/archive an area, optional weekly budget, assign a task to an area; unset budget means no budget. |
 | R-12 | Weekly Review (J8) | Per area, for the current ISO week in the local time zone: budget, tracked, planned, overdue, slipped (moved later ≥2 times), zero-planned flag, unestimated count, high-priority tasks without a planned day. "Planned" = estimates of open tasks whose planned day falls in the week. Correct across DST and week boundaries. |
@@ -66,8 +66,8 @@ reference them.
 | ID | Constraint | Acceptance criteria |
 | --- | --- | --- |
 | N-01 | Zero-knowledge transport | CloudKit records hold only ciphertext; an automated test asserts no plaintext marker in uploaded payloads. |
-| N-02 | Encryption at rest | No task, habit, focus, or time plaintext readable from the vault file without the key (SQLCipher keyed by the vault key) plus OS file protection. |
-| N-03 | Durable, extensible format | Vault format v3 (brega labels, SQLCipher layout) frozen before first real use; later features add fields/entity kinds through additive schema migrations, with no user action. |
+| N-02 | Encryption at rest | No task, habit, focus, or time plaintext readable from the vault file without the key (SQLCipher keyed by a random device-only key, ADR-025) plus OS file protection. |
+| N-03 | Durable, extensible format | The shared kafkade vault format (ADR-025, replacing vault format v3), fixed at version 1 in kafkade-core's Phase 4 before first real use; later features add fields/entity kinds through additive schema migrations, with no user action. |
 | N-04 | Shared core | Domain logic, crypto, storage, and sync reconciliation in Rust; Swift holds UI and platform glue (Keychain, CloudKit transport, notifications, EventKit later). |
 | N-05 | One app codebase | One multiplatform SwiftUI target for iPhone and Mac; Xcode project generated from committed config. |
 | N-06 | CI | Rust tests, app builds for iOS Simulator and macOS, and app-level tests on every PR. |
@@ -97,6 +97,12 @@ the owner.
 3. A clean-device recovery (J7) has succeeded at least once.
 4. No open issue labeled data-loss or security.
 
+Since 2026-12-26 ([ADR-025](adr/ADR-025-shared-kafkade-vault-format.md)), R-01,
+R-07 to R-09, N-02 and N-03 depend on kafkade-core's phases: storage and keys in
+Phase 1 (after the pilots kora, rook and ldgr), backups in Phase 2, sync in
+Phase 3. Nothing waits for Phase 4. Until then, use only data you can afford to
+lose.
+
 ## Existing out-of-scope code (containment)
 
 Out-of-scope code stays in the repository **dormant**: excluded from default
@@ -113,10 +119,12 @@ builds, release artifacts, and gating CI; labeled; removed later if unused.
 ## Dependencies, assumptions, risks
 
 - **Dependencies:** Apple Developer Program membership (CloudKit, iCloud Keychain
-  sync, signing); App Store Connect name and bundle ID reservation for "brega".
+  sync, signing); App Store Connect name and bundle ID reservation for "brega";
+  kafkade-core's shared storage, backup and sync code (ADR-025).
 - **Assumptions:** one user, one Apple ID, two devices.
 - **Risks:** "brega" means tacky/cheesy in Brazilian Portuguese; App Store name not
-  confirmed until reserved. Model A puts Apple ID security in the trust chain.
+  confirmed until reserved. Keeping the sync key in iCloud Keychain, if the owner turns that on, puts
+  Apple ID security in the trust chain (ADR-025).
   CloudKit is eventually consistent with quotas (events are idempotent by id).
   iOS limits background execution, so focus completion relies on scheduled
   notifications plus elapsed-time reconciliation.
@@ -124,3 +132,4 @@ builds, release artifacts, and gating CI; labeled; removed later if unused.
 ## Resolved decisions
 
 - OD-4 (2026-11-26): v1 includes a minimal planned day per task, stored in the existing `scheduled_for` column; no calendar time slots.
+- 2026-12-26: brega adopts the shared kafkade vault format ([ADR-025](adr/ADR-025-shared-kafkade-vault-format.md)), approved by the maintainer. It amends J1, J7, R-01, R-07 to R-09, N-02 and N-03.

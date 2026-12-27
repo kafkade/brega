@@ -1,8 +1,26 @@
 # ADR-022: Vault format v3 — SQLCipher package, key slots, iCloud Keychain key model
 
-**Status:** Accepted
+**Status:** Accepted; partly superseded by ADR-025
 **Date:** 2026-11-28
 
+> **Partly superseded (2026-12-26) by
+> [ADR-025](ADR-025-shared-kafkade-vault-format.md)**, approved by the
+> maintainer. For the app, the shared kafkade
+> [vault format](https://github.com/kafkade/kafkade-core/blob/main/docs/vault-format.md)
+> (Standard policy) replaces:
+>
+> - §1's key derivation: the database key is 32 random bytes kept on this
+>   device only, and the library opens by kafkade-core's safe-opening rules;
+> - §2's key slots and §4's synced Keychain item: there is no vault key, and
+>   the sync key stays out of iCloud Keychain unless the owner turns that on;
+>   a second device uses the recovery code or a device QR code;
+> - §3's code: the shared 30-character recovery code with a typo check;
+> - §6's labels for the replaced formats.
+>
+> §5 (file protection), §8 (build) and Face ID / Touch ID unlock stay. v3
+> vaults aren't carried over. Storage and keys move in kafkade-core's Phase 1;
+> until then the code described below stays as it is.
+>
 > Implements [ADR-021](ADR-021-iphone-mac-first-product-direction.md) D-01
 > (brega labels) and D-14 (SQLCipher), and requirements N-02 and N-03 in
 > [release-v1.md](../release-v1.md). Amends

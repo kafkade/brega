@@ -50,7 +50,14 @@ Code prefix and `tock-server.db` filenames keep the old name.
    add plaintext to wire frames or server storage. A vault is a package
    (`header` + SQLCipher `vault.db`, format v3, ADR-022); open it only through
    `vault::open_with`/`create` so the database is keyed. Never write the Vault
-   Key, recovery code, or Secret Key to disk or logs.
+   Key, recovery code, or Secret Key to disk or logs. That is today's code.
+   [ADR-025](docs/adr/ADR-025-shared-kafkade-vault-format.md) moves the app to
+   the shared [kafkade vault format](https://github.com/kafkade/kafkade-core/blob/main/docs/vault-format.md)
+   (Standard policy): a random device-only database key, always-on encryption
+   with no plaintext fallback, the shared recovery code, backups and iCloud
+   records. Storage and keys move in kafkade-core's Phase 1, backups in
+   Phase 2, sync in Phase 3. Until then don't extend the formats it replaces,
+   and don't add carry-over paths from them.
 3. **Schema changes are additive numbered migrations** in
    `crates/brega-storage/src/migrations/` registered in `migrations.rs`. Never
    edit an applied migration (checksummed). Ask before changing the vault header
@@ -204,7 +211,9 @@ header (`FORMAT_VERSION`/`MIN_COMPAT_VERSION` in
 backup (`BACKUP_FORMAT_VERSION` in `crates/brega-storage/src/backup.rs`), the
 sync wire format (`WIRE_VERSION` in `crates/brega-sync/src/wire.rs`), and the
 transport envelope (`ENVELOPE_V1` in
-`crates/brega-storage/src/sync/transport.rs`, ADR-023). User-facing export
+`crates/brega-storage/src/sync/transport.rs`, ADR-023). The vault header,
+the backup and the transport envelope give way to the shared kafkade formats,
+which keep their own versions in kafkade-core (ADR-025). User-facing export
 and portability are described in `docs/migration.md`.
 
 ## Git policy

@@ -109,6 +109,15 @@ All key types implement `Zeroize` and `ZeroizeOnDrop` for memory safety.
 
 ## Encryption at Rest
 
+> **Planned change ([ADR-025](docs/adr/ADR-025-shared-kafkade-vault-format.md),
+> approved 2026-12-26).** The app will move to the shared
+> [kafkade vault format](https://github.com/kafkade/kafkade-core/blob/main/docs/vault-format.md):
+> a random database key kept on the device, encryption that can't be turned
+> off, a 30-character recovery code, the sync key kept out of iCloud Keychain
+> unless you turn that on, age backups with a passphrase, and
+> XChaCha20-Poly1305 sync records. None of that is built yet. This section
+> describes the current code.
+
 Vaults use format v3 ([ADR-022](docs/adr/ADR-022-vault-format-v3.md)): a package
 directory holding a non-secret `header` and a **SQLCipher** database
 (`vault.db`) keyed from the Vault Key (VK). Every database page is encrypted,

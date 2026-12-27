@@ -16,6 +16,14 @@ As of 1.0, brega is **unaudited (pre-audit)** — see
 RustCrypto primitives have had independent review; brega's own composition of them
 has not.
 
+> **2026-12-26:** under [ADR-025](../adr/ADR-025-shared-kafkade-vault-format.md)
+> the app moves to the shared kafkade
+> [vault format](https://github.com/kafkade/kafkade-core/blob/main/docs/vault-format.md)
+> for its keys, recovery, backups and sync records. kafkade-core's Phase 4
+> commissions the outside review of that format and its shared code. A brega
+> review then covers what stays brega's own: its data, merge rules and how it
+> uses the shared code. The surfaces below describe the current code.
+
 ## Objectives
 
 Assess whether brega delivers the guarantees it markets:

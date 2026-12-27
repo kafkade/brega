@@ -35,6 +35,11 @@ Re-run `cargo xtask xcframework` after changing Rust code, and
 
 ## Signing and the Keychain
 
+> This describes the current code. Under
+> [ADR-025](../../docs/adr/ADR-025-shared-kafkade-vault-format.md) the app
+> moves to the shared kafkade vault format: the database key stays on the
+> device and the sync key stays out of iCloud Keychain unless you turn that on.
+
 The app keeps the vault key in the Keychain (a Touch ID / Face ID-protected
 copy on the device and an iCloud-synced copy). On macOS that needs a build
 signed with a development team. Without one, the app still works, but it
