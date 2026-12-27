@@ -115,6 +115,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   [ADR-021](docs/adr/ADR-021-iphone-mac-first-product-direction.md). Proposed
   [ADR-020](docs/adr/ADR-020-external-calendar-busy-time.md) covers read-only
   busy/free calendar reads.
+- **SQLite library updated**: `rusqlite` 0.44, the version every other kafkade
+  app uses, which brings SQLCipher 4.21. Existing databases open unchanged.
 
 ### Fixed
 
