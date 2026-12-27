@@ -38,7 +38,7 @@ serde_json = { workspace = true }
 # SQLCipher needs a crypto provider: CommonCrypto on Apple (no OpenSSL, so
 # OPENSSL_DIR must stay unset for Apple builds), vendored OpenSSL elsewhere.
 [target.'cfg(not(target_vendor = "apple"))'.dependencies]
-libsqlite3-sys = { version = "0.40", features = ["bundled-sqlcipher-vendored-openssl"] }
+libsqlite3-sys = { version = "0.41", features = ["bundled-sqlcipher-vendored-openssl"] }
 
 [dev-dependencies]
 tempfile = { workspace = true }
