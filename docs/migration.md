@@ -276,6 +276,7 @@ rather than merely asserted.
 - [ADR-016](adr/ADR-016-three-id-identity-and-adoption.md) — the three-ID identity
   model, adoption, `--migrate`, and `disconnect`
 - [ADR-018](adr/ADR-018-backup-restore-format-and-modes.md) — client backup format
-  and restore modes
+  and restore modes (partly superseded by
+  [ADR-025](adr/ADR-025-shared-kafkade-vault-format.md): the shared kafkade backup file)
 - [ADR-019](adr/ADR-019-server-retained-snapshots-and-pitr.md) — server export,
   import, and retained snapshots

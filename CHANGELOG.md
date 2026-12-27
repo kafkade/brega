@@ -84,6 +84,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Planned encryption design (not built)**: brega will use the shared
+  kafkade vault format (ADR-025). The database key stays on the device and
+  encryption can't be turned off. The sync key stays out of iCloud Keychain
+  unless you turn that on, and a second device joins with a 30-character
+  recovery code or a QR code from a device already set up. Backups become age
+  files with a passphrase. Vaults, backups and iCloud data from earlier builds
+  won't carry over.
 - **CLI, server, web console, CalDAV, and import/export are dormant** (#232):
   tagged releases no longer ship CLI binaries or update the Homebrew formula,
   and these crates are no longer published or built by default. The code stays

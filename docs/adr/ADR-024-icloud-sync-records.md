@@ -1,8 +1,21 @@
 # ADR-024: iCloud sync records — ordered feed, sealed headers
 
-**Status:** Accepted
+**Status:** Accepted; superseded by ADR-025 for the record layout
 **Date:** 2026-12-14
 
+> **Superseded (2026-12-26) by
+> [ADR-025](ADR-025-shared-kafkade-vault-format.md)**, approved by the
+> maintainer. iCloud will hold the shared kafkade
+> [sealed records](https://github.com/kafkade/kafkade-core/blob/main/docs/vault-format.md#sealed-record)
+> (XChaCha20-Poly1305, HKDF-SHA256), in one zone per library, with the `p`
+> pointer in an `index` zone
+> ([where a library lives](https://github.com/kafkade/kafkade-core/blob/main/docs/vault-format.md#where-a-library-lives)).
+> That replaces the `brega-vault` zone, `head`, the `b-` and `i-` records,
+> both sealed headers and the vault tag below. A fresh device joins with the
+> recovery code or a device QR code. The zone isn't carried over. This lands
+> in kafkade-core's Phase 3; until then the code described below stays as it
+> is.
+>
 > Accepted with the plan for [spec 001](../../specs/001-icloud-sync/spec.md)
 > (issue #274, R-07, R-08, N-01). Implements the CloudKit side of
 > [ADR-023](ADR-023-app-sync-transport-boundary.md) and adds a persisted

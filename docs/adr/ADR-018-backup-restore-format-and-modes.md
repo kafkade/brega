@@ -1,8 +1,24 @@
 # ADR-018: Encrypted backup & restore — format and restore modes
 
-**Status:** Accepted
+**Status:** Accepted; partly superseded by ADR-025
 **Date:** 2026-07-26
 
+> **Partly superseded (2026-12-26) by
+> [ADR-025](ADR-025-shared-kafkade-vault-format.md)**, approved by the
+> maintainer. The app's backup becomes the shared kafkade
+> [backup file](https://github.com/kafkade/kafkade-core/blob/main/docs/vault-format.md#backup-file):
+> an age file with a passphrase (scrypt, 256 MiB) around a restricted tar
+> archive. It replaces §1 (`BK`, the manifest and the AES-256-GCM body), §2,
+> and §4 (restore with the vault key). A backup never holds keys, recovery
+> codes or sync progress. Restoring follows the shared
+> [restoring](https://github.com/kafkade/kafkade-core/blob/main/docs/vault-format.md#restoring)
+> rules, which replace §3's two modes: a new library beside the current one,
+> checked, switched in one step, with new keys and no link to sync. §5 stands:
+> an unencrypted copy is a separate choice, after a warning. The dormant CLI's
+> backup follows the same format if revived. Existing `BREGABKP` files aren't
+> carried over. This lands in kafkade-core's Phase 2; until then the code
+> described below stays as it is.
+>
 > **Security-sensitive.** Backup is a *new* surface that turns the vault into a
 > portable artifact, so it needs a written format and threat model *before*
 > implementation ([#200](https://github.com/kafkade/brega/issues/200), W4). This

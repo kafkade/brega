@@ -4,6 +4,13 @@ Persisted format in the owner's private CloudKit database. Accepted in
 [ADR-024](../../../docs/adr/ADR-024-icloud-sync-records.md). Every byte
 layout carries a version so later builds can extend it (ADR-013).
 
+> **Superseded 2026-12-26** by
+> [ADR-025](../../../docs/adr/ADR-025-shared-kafkade-vault-format.md): iCloud
+> will hold the shared kafkade
+> [sealed records](https://github.com/kafkade/kafkade-core/blob/main/docs/vault-format.md#sealed-record)
+> instead, in kafkade-core's Phase 3. This contract describes the current
+> code; it isn't carried over.
+
 ## Zone
 
 - Container: the app's default iCloud container (identifier from #249).

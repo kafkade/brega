@@ -1,8 +1,18 @@
 # ADR-023: App sync transport boundary — opaque blobs, ordered feed, outbox
 
-**Status:** Accepted
+**Status:** Accepted (§1 amended by ADR-025)
 **Date:** 2026-12-03
 
+> **Amended (2026-12-26) by
+> [ADR-025](ADR-025-shared-kafkade-vault-format.md)**, approved by the
+> maintainer. §1's blob envelope and blob id, both keyed by the vault key, are
+> replaced by the shared kafkade
+> [sealed record](https://github.com/kafkade/kafkade-core/blob/main/docs/vault-format.md#sealed-record).
+> Where kafkade-core's shared sync covers joining, the outbox and the inbox, it
+> replaces this ADR's own. The boundary (the platform moves opaque bytes, the
+> core decides) and brega's merge rules stay. This lands in kafkade-core's
+> Phase 3; until then the code described below stays as it is.
+>
 > Implements the transport boundary for R-07 and N-01 in
 > [release-v1.md](../release-v1.md) (issue #242). Builds on
 > [ADR-003](ADR-003-event-sourced-sync.md) (event-sourced sync and its

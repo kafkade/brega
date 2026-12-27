@@ -7,7 +7,7 @@ This directory contains Architecture Decision Records for the Brega project. Eac
 | ADR | Title | Status |
 |-----|-------|--------|
 | [ADR-001](ADR-001-rust-zero-io-core.md) | Rust with zero-I/O core crate | Accepted |
-| [ADR-002](ADR-002-end-to-end-encryption.md) | End-to-end encryption with per-item envelope encryption | Accepted (amended by ADR-011) |
+| [ADR-002](ADR-002-end-to-end-encryption.md) | End-to-end encryption with per-item envelope encryption | Accepted (amended by ADR-011; for the app, by ADR-025) |
 | [ADR-003](ADR-003-event-sourced-sync.md) | Event-sourced sync with vector clocks | Accepted (conflict handling amended 2026-12-01 per ADR-021: automatic merge with history) |
 | [ADR-004](ADR-004-sqlite-app-layer-encryption.md) | SQLite with app-layer encryption | Accepted (amended by ADR-014) |
 | [ADR-005](ADR-005-platform-bindings.md) | Platform bindings via UniFFI and WASM | Accepted |
@@ -22,13 +22,14 @@ This directory contains Architecture Decision Records for the Brega project. Eac
 | [ADR-014](ADR-014-at-rest-encryption-app-layer-aead.md) | At-rest encryption — app-layer AEAD for 1.0, SQLCipher deferred | Superseded by ADR-021 (contains a correction) |
 | [ADR-015](ADR-015-pre-1.0-security-audit-status.md) | Pre-1.0 security audit status — documented unaudited stance | Accepted |
 | [ADR-016](ADR-016-three-id-identity-and-adoption.md) | Three-ID identity model & local→server adoption | Accepted (amends ADR-011) |
-| [ADR-018](ADR-018-backup-restore-format-and-modes.md) | Encrypted backup & restore — format and restore modes | Accepted |
+| [ADR-018](ADR-018-backup-restore-format-and-modes.md) | Encrypted backup & restore — format and restore modes | Accepted (partly superseded by ADR-025) |
 | [ADR-019](ADR-019-server-retained-snapshots-and-pitr.md) | Server data portability & retained snapshots (export, import, PITR deferral) | Accepted |
 | [ADR-020](ADR-020-external-calendar-busy-time.md) | Read-only busy/free time from external calendars | Accepted |
-| [ADR-021](ADR-021-iphone-mac-first-product-direction.md) | iPhone + Mac first product direction (v1 re-baseline) | Accepted (supersedes ADR-014; amends ADR-003 conflict handling) |
-| [ADR-022](ADR-022-vault-format-v3.md) | Vault format v3 — SQLCipher package, key slots, iCloud Keychain key model | Accepted (amends ADR-013) |
-| [ADR-023](ADR-023-app-sync-transport-boundary.md) | App sync transport boundary — opaque blobs, ordered feed, outbox | Accepted |
-| [ADR-024](ADR-024-icloud-sync-records.md) | iCloud sync records — ordered feed, sealed headers | Accepted |
+| [ADR-021](ADR-021-iphone-mac-first-product-direction.md) | iPhone + Mac first product direction (v1 re-baseline) | Accepted (supersedes ADR-014; amends ADR-003 conflict handling; D-07 and D-14 amended by ADR-025) |
+| [ADR-022](ADR-022-vault-format-v3.md) | Vault format v3 — SQLCipher package, key slots, iCloud Keychain key model | Accepted (amends ADR-013; partly superseded by ADR-025) |
+| [ADR-023](ADR-023-app-sync-transport-boundary.md) | App sync transport boundary — opaque blobs, ordered feed, outbox | Accepted (§1 amended by ADR-025) |
+| [ADR-024](ADR-024-icloud-sync-records.md) | iCloud sync records — ordered feed, sealed headers | Accepted (record layout superseded by ADR-025) |
+| [ADR-025](ADR-025-shared-kafkade-vault-format.md) | Adopt the shared kafkade vault format | Accepted |
 
 ## Categories
 
@@ -50,6 +51,7 @@ This directory contains Architecture Decision Records for the Brega project. Eac
 - ADR-016: Three-ID identity model & local→server adoption
 - ADR-018: Encrypted backup & restore — format and restore modes
 - ADR-019: Server data portability & retained snapshots (export, import, PITR deferral)
+- ADR-025: Adopt the shared kafkade vault format (keys, recovery, backups, sync records)
 
 ### Synchronization
 
@@ -58,6 +60,7 @@ This directory contains Architecture Decision Records for the Brega project. Eac
 - ADR-019: Server export/import round-trip (unblocks cross-server migration)
 - ADR-023: App sync transport boundary (opaque blobs, ordered feed, outbox)
 - ADR-024: iCloud sync records (sequenced feed, sealed headers, vault tag)
+- ADR-025: Shared kafkade sealed records and joining a second device
 
 ### Domain Model
 

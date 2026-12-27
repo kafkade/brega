@@ -1,8 +1,17 @@
 # ADR-021: iPhone + Mac first product direction
 
-**Status:** Accepted
+**Status:** Accepted (D-07 and D-14 amended by ADR-025)
 **Date:** 2026-11-26
 
+> **Amended (2026-12-26) by
+> [ADR-025](ADR-025-shared-kafkade-vault-format.md)**, approved by the
+> maintainer. D-07: there is no vault key; the database key stays on the
+> device, the sync key stays out of iCloud Keychain unless the owner turns
+> that on, and the shared 30-character recovery code replaces the recovery
+> kit. Daily unlock with Face ID / Touch ID stays. D-14: SQLCipher is keyed by
+> a random device-only key, not by the vault key. The Apple ID is in the trust
+> chain only if iCloud Keychain is turned on.
+>
 > Product-level decision record for the v1 re-baseline. Scope details and
 > acceptance criteria live in [release-v1.md](../release-v1.md). Amends the
 > platform and release assumptions of [ADR-005](ADR-005-platform-bindings.md),

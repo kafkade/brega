@@ -1,6 +1,6 @@
 # ADR-002: End-to-end encryption with per-item envelope encryption
 
-**Status:** Accepted (amended by [ADR-011](ADR-011-account-based-self-host-two-secret-auth.md))  
+**Status:** Accepted (amended by [ADR-011](ADR-011-account-based-self-host-two-secret-auth.md); for the app, by [ADR-025](ADR-025-shared-kafkade-vault-format.md))  
 **Date:** 2026-05-20
 
 > **Amended by [ADR-011](ADR-011-account-based-self-host-two-secret-auth.md):**
@@ -13,6 +13,13 @@
 >   by design.
 >
 > The rest of this ADR (per-item envelope encryption, size-bucket padding, AAD discipline) stands.
+>
+> **Amended for the app (2026-12-26) by [ADR-025](ADR-025-shared-kafkade-vault-format.md):** the
+> app uses the shared kafkade
+> [vault format](https://github.com/kafkade/kafkade-core/blob/main/docs/vault-format.md). It has no
+> vault key, so this key hierarchy and its per-item keys don't apply to it. What it syncs is a shared
+> sealed record (XChaCha20-Poly1305, HKDF-SHA256, padding from 1 to 512 KiB), with no per-device
+> signatures inside it (ADR-025 D-09). The dormant CLI and server keep this design.
 
 ## Context
 

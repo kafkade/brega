@@ -1222,6 +1222,12 @@ Notes:
 
 ### 5.2 Vault format v3 (`.bregavault/` package)
 
+> **Being replaced for the app** by the shared kafkade
+> [vault format](https://github.com/kafkade/kafkade-core/blob/main/docs/vault-format.md)
+> ([ADR-025](adr/ADR-025-shared-kafkade-vault-format.md), 2026-12-26): a random
+> device-only database key, no vault key, the shared recovery code, backups and
+> sealed records. §5.2 to §5.4 describe the current code.
+
 Defined in [ADR-022](adr/ADR-022-vault-format-v3.md). A vault is a directory:
 
 ```
