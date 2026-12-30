@@ -22,55 +22,9 @@ no-default-features = false
 db-path = "~/.cargo/advisory-db"
 db-urls = ["https://github.com/rustsec/advisory-db"]
 yanked = "deny"
-ignore = [
-    # paste crate is unmaintained but has no security vulnerabilities and
-    # is a transitive dependency of ratatui/crossterm. No safe upgrade available.
-    "RUSTSEC-2024-0436",
-    # proc-macro-error2 is unmaintained but has no security vulnerabilities. It
-    # is a build-time-only transitive dependency of i18n-embed-fl (the Fluent
-    # `fl!`/`tr!` macro). No safe upgrade available until i18n-embed-fl migrates.
-    "RUSTSEC-2026-0173",
-    # lopdf stack overflow on deeply-nested PDF *input* (parsing). Pulled in
-    # transitively by `printpdf` solely to *generate* the Emergency Kit PDF —
-    # brega never parses untrusted (or any) PDFs, so the parser path is
-    # unreachable. The fix lands in lopdf >= 0.42, which only newer printpdf
-    # majors use — and those drag a much larger (azul/allsorts) tree that still
-    # pins lopdf < 0.42, so a bump resolves nothing. Revisit when printpdf
-    # ships a maintained, slim tree on lopdf >= 0.42.
-    "RUSTSEC-2026-0187",
-    # ttf-parser is unmaintained (no known vulnerability). It is a transitive,
-    # build-and-generate-only dependency of `printpdf` (via owned_ttf_parser),
-    # used to embed builtin-font metrics when *writing* the Emergency Kit PDF.
-    # brega never parses untrusted font/PDF input. No slim maintained printpdf
-    # tree avoids it today (0.9 still depends on ttf-parser).
-    "RUSTSEC-2026-0192",
-    # The following four crates are unmaintained (no known vulnerabilities) and
-    # are all transitive, build-and-generate-only dependencies of `printpdf`
-    # (via the azul/allsorts layout tree), pulled in solely to *write* the
-    # Emergency Kit PDF. brega never parses untrusted input through them, and no
-    # slim maintained printpdf tree avoids them today.
-    #
-    # bincode 1.x via hyphenation -> azul-layout -> printpdf.
-    "RUSTSEC-2025-0141",
-    # fxhash via selectors -> kuchiki -> printpdf.
-    "RUSTSEC-2025-0057",
-    # kuchiki (HTML parsing for SVG assets) via printpdf.
-    "RUSTSEC-2023-0019",
-    # proc-macro-error via ouroboros_macro -> allsorts -> printpdf (build-time).
-    "RUSTSEC-2024-0370",
-    # basic-toml is unmaintained (no known vulnerability). Build-time-only
-    # transitive dependency of the dormant CLI's Fluent macros
-    # (i18n-config -> i18n-embed-fl / i18n-embed-impl), reading the crate's own
-    # i18n.toml at compile time. No safe upgrade available.
-    "RUSTSEC-2026-0374",
-    # zbus_names, zvariant, and zvariant_derive are unmaintained (no known
-    # vulnerabilities). They reach only the dormant CLI, through keyring's
-    # Linux Secret Service backend (keyring -> secret-service / zbus 4), and
-    # carry D-Bus messages to the local session bus. No safe upgrade available.
-    "RUSTSEC-2026-0371",
-    "RUSTSEC-2026-0370",
-    "RUSTSEC-2026-0372",
-]
+# Ignore an advisory only with a reason, and remove the entry once no crate
+# matches it (cargo-deny warns with `advisory-not-detected`).
+ignore = []
 
 [licenses]
 # SPDX identifiers. brega is AGPL-3.0-only (ADR-006 as amended), so every
