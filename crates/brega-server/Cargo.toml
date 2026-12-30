@@ -1,11 +1,10 @@
 [package]
 name = "brega-server"
-description = "Optional sync server for brega (AGPL-3.0). Stores only end-to-end-encrypted blobs."
+description = "Optional sync server for brega. Stores only end-to-end-encrypted blobs."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-# Server is AGPL-3.0-only — see crate-local LICENSE.
-license = "AGPL-3.0-only"
+license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 authors.workspace = true
@@ -14,7 +13,7 @@ publish = false
 readme = "README.md"
 
 # brega-server has its own distribution path (Docker image, hand-built
-# release artifacts) and uses a different license. Exclude it from
+# release artifacts). Exclude it from
 # cargo-dist so the CLI release plan doesn't accidentally ship it.
 [package.metadata.dist]
 dist = false
@@ -31,7 +30,7 @@ brega-sync = { workspace = true }
 brega-crypto = { workspace = true }
 # Public vault-header parsing for register-time validation (issue #199). The
 # server reads only PUBLIC header fields (vault_id, format/version) — never key
-# material. Apache-2.0 core consumed by the AGPL-3.0 server is compatible.
+# material.
 brega-core = { workspace = true }
 axum = { workspace = true }
 tokio = { workspace = true }

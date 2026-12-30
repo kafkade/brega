@@ -33,7 +33,7 @@ default-members = [
 version = "0.5.0"
 edition = "2024"
 rust-version = "1.95"
-license = "Apache-2.0"
+license = "AGPL-3.0-only"
 repository = "https://github.com/kafkade/brega"
 homepage = "https://github.com/kafkade/brega"
 authors = ["The brega authors"]
@@ -87,7 +87,7 @@ rusqlite = { version = "0.44", features = ["bundled-sqlcipher", "blob", "uuid", 
 # (issue #199). Already in the tree transitively; MIT/Apache-2.0.
 unicode-normalization = "0.1"
 
-# Async runtime + HTTP server (used by brega-server, AGPL-3.0).
+# Async runtime + HTTP server (used by brega-server).
 axum = "0.8"
 tokio = { version = "1", features = ["full"] }
 tower-http = { version = "0.7", features = ["cors", "trace"] }

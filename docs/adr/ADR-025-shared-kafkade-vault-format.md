@@ -110,7 +110,8 @@ not spec 001's.
 - The shared format stays at version 0 until kafkade-core's Phase 4. Its
   outside review is in that phase, not a brega-only review.
 - Relicensing brega to AGPL-3.0-only, which kafkade-core requires before an
-  app ships a shared package, is a separate change still to come.
+  app ships a shared package, was a separate change, done on 2026-12-30
+  ([ADR-006](ADR-006-licensing-dual-license.md) amendment).
 - A change to any of this is a change to the shared format, made in
   kafkade-core with the maintainer's approval.
 

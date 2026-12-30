@@ -2,4 +2,4 @@
 
 Event-sourced synchronization layer.
 
-Licensed under [Apache-2.0](../../LICENSE-APACHE). See ADR-003.
+Licensed under [AGPL-3.0-only](../../LICENSE). See ADR-003.

@@ -243,8 +243,8 @@ snapshot protects data the moment the server's database dies.
 
 ## Why this matters
 
-Brega's business model is open core: every line of client code is Apache-2.0, the
-sync server is AGPL-3.0 and free to self-host forever, and the paid offering is
+Brega's business model is open core: all of the code is AGPL-3.0-only, the sync
+server is free to self-host forever, and the paid offering is
 *hosting* — not features, not your data
 ([ADR-007](adr/ADR-007-monetization-open-core.md),
 [ADR-006](adr/ADR-006-licensing-dual-license.md)). As ADR-007 puts it: **"All code
@@ -269,8 +269,8 @@ rather than merely asserted.
 - [Self-hosting guide](self-hosting.md) — running your own server, and the
   operator side of backup & restore
 - [Dogfooding guide](dogfooding.md) — multi-device sync setup
-- [ADR-006](adr/ADR-006-licensing-dual-license.md) — licensing (Apache-2.0 +
-  AGPL-3.0)
+- [ADR-006](adr/ADR-006-licensing-dual-license.md) — licensing
+  (AGPL-3.0-only)
 - [ADR-007](adr/ADR-007-monetization-open-core.md) — open core, and the
   no-lock-in commitment
 - [ADR-016](adr/ADR-016-three-id-identity-and-adoption.md) — the three-ID identity

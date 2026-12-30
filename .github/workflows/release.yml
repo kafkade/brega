@@ -277,7 +277,7 @@ jobs:
             desc "Unified personal productivity engine — tasks, habits, time tracking, focus timer"
             homepage "https://github.com/kafkade/brega"
             version "${VERSION}"
-            license "Apache-2.0"
+            license "AGPL-3.0-only"
 
             on_macos do
               on_arm do
@@ -326,8 +326,8 @@ jobs:
   # ── Crates.io publishing ───────────────────────────────────────────────────
   # Manual-only via workflow_dispatch.  Publishes crates in dependency order
   # with dry-run validation and crates.io index waits between each.
-  # Only active crates: dormant ones are `publish = false` (#232), and
-  # brega-server is AGPL-3.0.
+  # Only active crates: dormant ones, brega-server among them, are
+  # `publish = false` (#232).
   publish:
     name: Publish to crates.io
     if: github.event_name == 'workflow_dispatch' && inputs.publish_crates

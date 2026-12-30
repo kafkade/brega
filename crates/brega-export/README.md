@@ -2,4 +2,4 @@
 
 Exporters from the brega vault to portable plain-text formats.
 
-Licensed under [Apache-2.0](../../LICENSE-APACHE).
+Licensed under [AGPL-3.0-only](../../LICENSE).

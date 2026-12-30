@@ -19,6 +19,6 @@ All secret types implement `Zeroize` + `ZeroizeOnDrop`, have redacted
 All RNG-touching constructors are fallible (`try_random` / `try_generate`)
 because the workspace forbids panicking code.
 
-Licensed under [Apache-2.0](../../LICENSE-APACHE). See
+Licensed under [AGPL-3.0-only](../../LICENSE). See
 [ADR-002](../../docs/adr/ADR-002-end-to-end-encryption.md) for the
 cryptographic design.

@@ -18,7 +18,7 @@ class Brega < Formula
   desc "Unified personal productivity engine — tasks, habits, time tracking, focus timer"
   homepage "https://github.com/kafkade/brega"
   version "0.0.0"
-  license "Apache-2.0"
+  license "AGPL-3.0-only"
 
   on_macos do
     on_arm do

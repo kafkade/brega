@@ -1,7 +1,34 @@
 # ADR-006: Licensing — Apache-2.0 core, AGPL-3.0 server
 
-**Status:** Accepted  
+**Status:** Accepted; superseded by the 2026-12-30 amendment below  
 **Date:** 2026-05-20
+
+## Amendment — 2026-12-30: AGPL-3.0-only and the kafkade names policy
+
+> - **Decision:** all of brega moves to `AGPL-3.0-only`, with the kafkade
+>   [names policy](https://github.com/kafkade/kafkade-core/blob/main/TRADEMARKS.md),
+>   like every kafkade app and shared package. The reasons and costs are in
+>   kafkade-core's
+>   [licensing](https://github.com/kafkade/kafkade-core/blob/main/docs/licensing.md).
+>   An app must be relicensed before it ships a shared package, and brega
+>   adopts kafkade-core's shared format
+>   ([ADR-025](ADR-025-shared-kafkade-vault-format.md)). This replaces the
+>   split below.
+> - **Done on 2026-12-30** ([#307](https://github.com/kafkade/brega/issues/307)),
+>   following kafkade-core's steps for
+>   [changing an app](https://github.com/kafkade/kafkade-core/blob/main/docs/licensing.md#changing-an-app):
+>   `LICENSE` and every package's `license` field say `AGPL-3.0-only`,
+>   [`TRADEMARKS.md`](../../TRADEMARKS.md) holds the names policy,
+>   [`THIRD_PARTY.md`](../../THIRD_PARTY.md) lists material from elsewhere, and
+>   CI checks that every dependency allows AGPL-3.0 (`deny.toml`). The
+>   rationale, the web console addendum and the commercial licence idea below
+>   are history.
+> - **Contributions and names, like fond, toku and ldgr:** outside code isn't
+>   accepted until kafkade has a rule for taking it in for the App Store, so
+>   the DCO sign-off is gone, with the `DCO` file.
+>   [CONTRIBUTING.md](../../CONTRIBUTING.md) says so.
+> - Versions already released under Apache-2.0 (up to v0.5.0) stay available
+>   on those terms.
 
 ## Context
 

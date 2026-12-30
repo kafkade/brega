@@ -103,7 +103,7 @@ supported and in lockstep with `rust-toolchain.toml` in the meantime.
 
 ## crates.io decision (1.0)
 
-**Deferred for 1.0.** The workspace has 11 crates (including the AGPL-3.0
+**Deferred for 1.0.** The workspace has 11 crates (including the
 `brega-server`), and a dependency-ordered `cargo publish` is non-trivial and
 unnecessary for a **binary-first CLI release** — users install `brega` via the
 channels above, not by depending on the libraries. The library APIs are also
@@ -113,4 +113,4 @@ The plumbing already exists for when we opt in: the manual `publish` job in
 [`release.yml`](../../.github/workflows/release.yml)
 (`workflow_dispatch` with `publish_crates: true`) publishes the non-server
 crates in dependency order with dry-run validation and index waits.
-`brega-server` is intentionally excluded (AGPL-3.0).
+`brega-server` is intentionally excluded.

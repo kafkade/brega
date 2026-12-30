@@ -1,7 +1,12 @@
 # Contributing to brega
 
-Thank you for your interest in contributing to brega! This document covers how to
-build the project, our development workflow, and contribution requirements.
+Thank you for your interest in brega! Bug reports and feature ideas are welcome
+as issues.
+
+**Outside code isn't accepted for now.** brega is licensed AGPL-3.0-only, and
+kafkade doesn't have a rule yet for taking in outside code that ships in the App
+Store ([why](https://github.com/kafkade/kafkade-core/blob/main/docs/licensing.md#what-it-costs)).
+This document covers how to build the project and the development workflow.
 
 ## Code of Conduct
 
@@ -85,13 +90,7 @@ cargo xtask i18n-check
    ```
 
 3. **Make your changes** and ensure all checks pass.
-4. **Sign off your commits** (DCO requirement — see below):
-
-   ```sh
-   git commit -s -m "feat: add my feature"
-   ```
-
-5. **Open a pull request** against `main`.
+4. **Open a pull request** against `main`.
 
 Most changes start from a GitHub issue that cites requirement IDs from
 [docs/release-v1.md](docs/release-v1.md). Larger or riskier changes (persisted
@@ -120,7 +119,6 @@ For multi-component changes, include the component:
 - [ ] Tests pass (`cargo test`)
 - [ ] Clippy passes (`cargo clippy --all-targets -- -D warnings`)
 - [ ] Formatting passes (`cargo fmt --check`)
-- [ ] Commits are signed off (DCO)
 - [ ] PR description follows the template
 
 ## Architecture Guidelines
@@ -159,26 +157,11 @@ macro and add the message to `crates/brega-cli/i18n/en-US/brega-cli.ftl` (the
 the full guide and how to add a new language. Run `cargo xtask i18n-check` to
 validate catalogs.
 
-## Developer Certificate of Origin (DCO)
-
-All contributions to this project must be signed off under the
-[Developer Certificate of Origin](DCO) (DCO). By signing off your commits, you
-certify that you wrote the code or have the right to submit it under the
-project's license.
-
-Add the sign-off to your commits with `git commit -s` or manually:
-
-```text
-Signed-off-by: Your Name <your.email@example.com>
-```
-
-This is a lightweight alternative to a CLA (Contributor License Agreement),
-used by projects like the Linux kernel and many CNCF projects.
-
 ## License
 
-- All code except the sync server is licensed under [Apache-2.0](LICENSE-APACHE).
-- The sync server (`crates/brega-server/`) is licensed under [AGPL-3.0](LICENSE-AGPL).
-
-By contributing, you agree that your contributions will be licensed under the
-same license as the component you are contributing to.
+All of brega is licensed [AGPL-3.0-only](LICENSE), following kafkade's
+[licensing decision](https://github.com/kafkade/kafkade-core/blob/main/docs/licensing.md)
+([ADR-006](docs/adr/ADR-006-licensing-dual-license.md)). Outside code isn't
+accepted until there is a rule for it. The brega name, mark and icon are covered
+by the [names policy](TRADEMARKS.md), not by the licence. Material from
+elsewhere keeps its own terms; see [THIRD_PARTY.md](THIRD_PARTY.md).

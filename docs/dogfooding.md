@@ -15,9 +15,9 @@ opaque ciphertext. Your password and vault key never leave your devices
 (see [ADR-002](adr/ADR-002-end-to-end-encryption.md) and the
 [encryption note](#how-your-data-stays-private) at the end).
 
-> **Licensing note.** `brega-server` is **AGPL-3.0-only**
-> ([ADR-006](adr/ADR-006-licensing-dual-license.md)); the `brega` CLI is
-> Apache-2.0. Running your own server is fully supported — the source is in
+> **Licensing note.** brega, server and CLI included, is **AGPL-3.0-only**
+> ([ADR-006](adr/ADR-006-licensing-dual-license.md)). Running your own server
+> is fully supported — the source is in
 > [`crates/brega-server/`](../crates/brega-server/).
 
 ## Prerequisites
@@ -276,5 +276,5 @@ It never receives your password, your vault key, or any task text. The
 automated acceptance test asserts exactly this: after a full multi-device
 run it scans every stored blob and fails if any plaintext task title
 appears. See [ADR-002](adr/ADR-002-end-to-end-encryption.md) for the key
-hierarchy and [ADR-006](adr/ADR-006-licensing-dual-license.md) for why the
-server is AGPL-licensed.
+hierarchy and [ADR-006](adr/ADR-006-licensing-dual-license.md) for why
+brega is AGPL-licensed.

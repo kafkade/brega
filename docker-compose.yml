@@ -8,9 +8,9 @@
 # Add TLS (Let's Encrypt via Caddy) once DNS points at this host:
 #   docker compose --profile tls up -d   # serves https://${BREGA_DOMAIN}
 #
-# brega-server is AGPL-3.0 (source: https://github.com/kafkade/brega); the web
-# console is Apache-2.0 and talks to the server only over HTTP. See
-# docs/self-hosting.md and ADR-006.
+# brega is AGPL-3.0-only (source: https://github.com/kafkade/brega). The web
+# console talks to the server only over HTTP. See docs/self-hosting.md and
+# ADR-006.
 
 services:
   # Encrypted blob store + account/auth API. Never sees plaintext user data.

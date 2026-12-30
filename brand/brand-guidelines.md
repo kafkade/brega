@@ -125,9 +125,8 @@ PNGs are exported from the SVGs at their native size (1024×1024 for app icons,
 
 ## Licensing
 
-- The brega name, mark, and wordmark identify kafkade's app. The repository's
-  Apache-2.0 and AGPL-3.0 licences cover the code and do not grant trademark
-  rights (Apache-2.0 §6). Use the assets to refer to brega; don't use them for
-  other products or in ways that suggest endorsement.
+- The code is licensed AGPL-3.0-only. The brega name, mark, wordmark, lockups,
+  and app icon aren't part of that licence: they identify kafkade's app, and
+  [`TRADEMARKS.md`](../TRADEMARKS.md) says how they may be used.
 - The fonts in `fonts/` are distributed under the SIL Open Font License 1.1
   (`fonts/OFL-*.txt`).

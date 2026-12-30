@@ -3,7 +3,7 @@
 UniFFI scaffolding crate exposing brega to Swift (iOS, iPadOS, macOS,
 watchOS).
 
-Licensed under [Apache-2.0](../../LICENSE-APACHE). See ADR-005.
+Licensed under [AGPL-3.0-only](../../LICENSE). See ADR-005.
 
 This crate isolates all FFI `unsafe` code — every other crate in the
 workspace forbids `unsafe_code`.
