@@ -14,7 +14,9 @@ Code prefix and `tock-server.db` filenames keep the old name.
 - After v1: [docs/roadmap.md](docs/roadmap.md). Rationale:
   [ADR-021](docs/adr/ADR-021-iphone-mac-first-product-direction.md).
 - Work is tracked in the GitHub milestone **v1 — brega iPhone + Mac (personal)**;
-  issues cite requirement IDs.
+  issues cite requirement IDs. The order of work is the roadmap issue
+  [#311](https://github.com/kafkade/brega/issues/311); a session's leftover
+  work goes first in it as a `Session handoff: …` issue.
 - **Dormant** (keep compiling, don't extend unless asked): `brega-cli` (incl.
   TUI), `brega-server`, `brega-wasm` + `apps/web`, `brega-account` (SRP),
   `brega-caldav`, `brega-import`, `brega-export`, `deploy/` (Docker, Helm,

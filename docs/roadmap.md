@@ -2,7 +2,8 @@
 
 Scope for the first release lives in [release-v1.md](release-v1.md), which wins
 over this file on anything in v1. Items here are either **agreed** (decided, order
-may still change) or **possible** (not committed). No dates are implied.
+may still change) or **possible** (not committed). No dates are implied. The
+order of work is the roadmap issue #311.
 
 ## Agreed
 
