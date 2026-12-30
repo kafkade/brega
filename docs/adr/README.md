@@ -11,7 +11,7 @@ This directory contains Architecture Decision Records for the Brega project. Eac
 | [ADR-003](ADR-003-event-sourced-sync.md) | Event-sourced sync with vector clocks | Accepted (conflict handling amended 2026-12-01 per ADR-021: automatic merge with history) |
 | [ADR-004](ADR-004-sqlite-app-layer-encryption.md) | SQLite with app-layer encryption | Accepted (amended by ADR-014) |
 | [ADR-005](ADR-005-platform-bindings.md) | Platform bindings via UniFFI and WASM | Accepted |
-| [ADR-006](ADR-006-licensing-dual-license.md) | Licensing — Apache-2.0 core, AGPL-3.0 server | Accepted |
+| [ADR-006](ADR-006-licensing-dual-license.md) | Licensing — Apache-2.0 core, AGPL-3.0 server | Accepted (superseded by its 2026-12-30 amendment: AGPL-3.0-only for all of brega) |
 | [ADR-007](ADR-007-monetization-open-core.md) | Monetization — Open core with paid hosted sync | Accepted |
 | [ADR-008](ADR-008-unified-domain-model.md) | Four unified domains — tasks, habits, time tracking, focus | Accepted |
 | [ADR-009](ADR-009-natural-language-cli.md) | Natural language CLI with dual-mode parsing | Accepted |

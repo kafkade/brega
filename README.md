@@ -213,7 +213,7 @@ brega/
 │   ├── brega-import/            # JSON importer
 │   ├── brega-export/            # JSON exporter
 │   ├── brega-sync/              # event log, sync protocol (foundation)
-│   ├── brega-server/            # Axum sync server — AGPL-3.0-only
+│   ├── brega-server/            # Axum sync server
 │   └── brega-uniffi/            # UniFFI bindings (Apple apps ship in 1.x)
 └── docs/
     ├── architecture.md
@@ -225,15 +225,21 @@ brega/
 
 ## Licensing
 
-Dual-licensed per [ADR-006](docs/adr/ADR-006-licensing-dual-license.md):
+[AGPL-3.0-only](LICENSE), all of brega. Anyone who distributes a changed
+version, or runs a changed server for others, must offer its source. The brega
+name, mark and icon aren't part of the licence; see [TRADEMARKS.md](TRADEMARKS.md).
+Releases up to v0.5.0 stay available under their earlier licences (Apache-2.0,
+with the sync server under AGPL-3.0). Material from elsewhere, such as the brand
+fonts, keeps its own terms; see [THIRD_PARTY.md](THIRD_PARTY.md).
 
-- All crates **except** `brega-server` — [Apache-2.0](LICENSE-APACHE).
-- `brega-server` — [AGPL-3.0-only](LICENSE-AGPL).
+Why: kafkade's [licensing decision](https://github.com/kafkade/kafkade-core/blob/main/docs/licensing.md)
+and [ADR-006](docs/adr/ADR-006-licensing-dual-license.md), amended on 2026-12-30.
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md). All commits require a DCO
-sign-off (`git commit -s`).
+Issues are welcome. Outside code isn't accepted yet
+([why](https://github.com/kafkade/kafkade-core/blob/main/docs/licensing.md#what-it-costs));
+see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Development
 

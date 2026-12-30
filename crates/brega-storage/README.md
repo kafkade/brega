@@ -19,7 +19,7 @@ The on-disk format records `storage_layout = "sqlite-plain-app-aead-v0"`
 in the header so a future `SQLCipher` integration can detect and
 upgrade it.
 
-Licensed under [Apache-2.0](../../LICENSE-APACHE). See
+Licensed under [AGPL-3.0-only](../../LICENSE). See
 [ADR-002](../../docs/adr/ADR-002-end-to-end-encryption.md),
 [ADR-003](../../docs/adr/ADR-003-event-sourced-sync.md), and
 [ADR-004](../../docs/adr/ADR-004-sqlite-app-layer-encryption.md).

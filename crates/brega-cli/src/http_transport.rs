@@ -171,8 +171,8 @@ pub struct ArchiveEvent {
 /// header plus the entire event log.
 ///
 /// This mirrors `brega_server::routes::VaultArchive` field for field. It is
-/// re-declared here rather than imported because the Apache-2.0 CLI must never
-/// link the AGPL-3.0 server (ADR-006).
+/// re-declared here rather than imported so the CLI binary never links the
+/// server crate.
 #[derive(Clone, serde::Serialize, Deserialize)]
 pub struct VaultArchive {
     /// Hex-encoded 16-byte vault id.

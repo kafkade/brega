@@ -62,7 +62,6 @@ rpassword = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
-# brega-server is AGPL-3.0; used only as a dev-dependency for the
-# end-to-end multi-device sync acceptance test (it never links into the
-# distributed Apache-2.0 CLI binary). See ADR-006.
+# brega-server is used only as a dev-dependency for the end-to-end
+# multi-device sync acceptance test; it never links into the CLI binary.
 brega-server = { workspace = true }

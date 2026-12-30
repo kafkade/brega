@@ -9,6 +9,9 @@
 > differently from [ADR-021](adr/ADR-021-iphone-mac-first-product-direction.md),
 > the ADR wins. Notably: domain tables are currently plaintext at rest (fix:
 > SQLCipher), and concurrent same-field edits will merge automatically.
+> Licensing: all of brega is AGPL-3.0-only since 2026-12-30
+> ([ADR-006](adr/ADR-006-licensing-dual-license.md), as amended); the
+> Apache-2.0 and AGPL-3.0 split described below is history.
 
 ---
 

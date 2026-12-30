@@ -33,7 +33,7 @@ default-members = [
 version = "0.5.0"
 edition = "2024"
 rust-version = "1.95"
-license = "Apache-2.0"
+license = "AGPL-3.0-only"
 repository = "https://github.com/kafkade/brega"
 homepage = "https://github.com/kafkade/brega"
 authors = ["The brega authors"]
@@ -87,7 +87,7 @@ rusqlite = { version = "0.44", features = ["bundled-sqlcipher", "blob", "uuid", 
 # (issue #199). Already in the tree transitively; MIT/Apache-2.0.
 unicode-normalization = "0.1"
 
-# Async runtime + HTTP server (used by brega-server, AGPL-3.0).
+# Async runtime + HTTP server (used by brega-server).
 axum = "0.8"
 tokio = { version = "1", features = ["full"] }
 tower-http = { version = "0.7", features = ["cors", "trace"] }
@@ -119,15 +119,13 @@ unic-langid = "0.9"
 
 # Account onboarding client-edge deps (CLI only): OS keyring, QR + PDF for
 # the Emergency Kit / Setup Code. Confined to the I/O edge, not the core.
-# Linux uses the pure-Rust Secret Service backend (zbus) so building the CLI
-# needs no system `libdbus-1-dev`; `async-io` as the runtime avoids the
-# documented tokio main-thread deadlock in keyring's secret-service backend.
-keyring = { version = "3", features = [
-    "apple-native",
-    "async-secret-service",
-    "crypto-rust",
-    "async-io",
-] }
+# keyring 4's default `v1` feature picks Keychain on macOS, Credential Manager
+# on Windows, and on Linux the pure-Rust Secret Service store (zbus, `crypto-rust`)
+# so building the CLI needs no system `libdbus-1-dev`. That store uses zbus's
+# default async-io runtime, which avoids the documented tokio main-thread
+# deadlock. keyring 3 pinned zbus 4, which has no fix for RUSTSEC-2026-0724,
+# -0740 and -0741.
+keyring = "4"
 qrcode = "0.15"
 # printpdf 0.13.3+ needs Rust 1.98 (azul-css uses `Option::map_or_default`)
 # without declaring it. Lift the cap, and the ignore in .github/dependabot.yml,

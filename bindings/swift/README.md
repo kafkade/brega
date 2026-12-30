@@ -105,4 +105,4 @@ UniFFI's native async support with a Tokio runtime in the Rust shim
 
 ## License
 
-[Apache-2.0](../../LICENSE-APACHE)
+[AGPL-3.0-only](../../LICENSE)

@@ -25,7 +25,7 @@
 //! The CLI is scripted via `BREGA_VAULT` / `BREGA_PASSWORD` / `BREGA_SECRET_KEY`
 //! with `BREGA_NO_KEYRING=1` routing SRP credentials to a per-config-dir file so
 //! devices stay isolated. `brega-server` is a dev-dependency only (it never
-//! links into the distributed Apache-2.0 CLI binary; see ADR-006).
+//! links into the CLI binary).
 
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 

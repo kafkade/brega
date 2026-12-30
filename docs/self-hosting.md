@@ -9,11 +9,10 @@ You copy the compose file, set a `.env`, `docker compose up -d`, create an
 admin account + Emergency Kit in the browser, and point a client at your
 instance. That's the whole loop.
 
-> **Licensing.** `brega-server` is **AGPL-3.0-only**
-> ([ADR-006](adr/ADR-006-licensing-dual-license.md)); its source is this
-> repository. The web console (`apps/web`) is Apache-2.0 and talks to the
-> server only over HTTP, so it ships as a **separate container** — it is a
-> separate work, not a derivative of the server.
+> **Licensing.** brega, `brega-server` and the web console included, is
+> **AGPL-3.0-only** ([ADR-006](adr/ADR-006-licensing-dual-license.md)); its
+> source is this repository. The web console (`apps/web`) talks to the server
+> only over HTTP and ships as a **separate container**.
 >
 > **Scope of the web console (1.0).** The browser surface is a self-host
 > **admin + onboarding console**: signup, the first-run admin wizard, Emergency
@@ -58,7 +57,7 @@ This builds and starts two containers:
 
 | Service       | Role                                                               |
 | ------------- | ------------------------------------------------------------------ |
-| `brega-server` | Encrypted blob store + account/auth API (AGPL-3.0). Not published. |
+| `brega-server` | Encrypted blob store + account/auth API (AGPL-3.0-only). Not published. |
 | `brega-web`    | Web console + first-run wizard; serves the UI and proxies the API. |
 
 `brega-web` is your single entrypoint on `http://<host>:${BREGA_HTTP_PORT}`

@@ -90,8 +90,8 @@ struct SettingsView: View {
                 Link(destination: URL(string: "https://github.com/kafkade/brega")!) {
                     Label("Source Code", systemImage: "chevron.left.forwardslash.chevron.right")
                 }
-                Link(destination: URL(string: "https://github.com/kafkade/brega/blob/main/LICENSE-APACHE")!) {
-                    Label("License (Apache-2.0)", systemImage: "doc.text")
+                Link(destination: URL(string: "https://github.com/kafkade/brega/blob/main/LICENSE")!) {
+                    Label("License (AGPL-3.0)", systemImage: "doc.text")
                 }
             }
         }

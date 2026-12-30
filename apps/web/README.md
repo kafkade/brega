@@ -76,7 +76,7 @@ the user redeems with their own client-computed SRP credentials.
 In production the console is served as a **separate container** (nginx static
 build, see `../../Dockerfile.web`) behind the reverse proxy, which routes
 `/v1`, `/health`, `/metrics` → `brega-server` and everything else → this SPA.
-Because the SPA talks to the AGPL server only over HTTP, it stays a separate
-Apache-2.0 work (see the self-hosting guide and ADR-006). The API is therefore
-**same-origin** (base `""`); in dev, `vite.config.ts` proxies the same paths to
-`BREGA_SERVER_PROXY` (default `http://localhost:8787`) so behaviour matches.
+The SPA talks to the server only over HTTP (see the self-hosting guide). The
+API is therefore **same-origin** (base `""`); in dev, `vite.config.ts` proxies
+the same paths to `BREGA_SERVER_PROXY` (default `http://localhost:8787`) so
+behaviour matches.

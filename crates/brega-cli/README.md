@@ -2,4 +2,4 @@
 
 Command-line interface for brega. Builds the `brega` binary.
 
-Licensed under [Apache-2.0](../../LICENSE-APACHE).
+Licensed under [AGPL-3.0-only](../../LICENSE).

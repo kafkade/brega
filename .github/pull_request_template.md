@@ -21,7 +21,7 @@
 
 - [ ] `crates/brega-core/` — Core library (domain model, crypto, storage traits)
 - [ ] `crates/brega-cli/` — CLI tool (clap + ratatui TUI)
-- [ ] `crates/brega-server/` — Sync server (Axum, AGPL-3.0)
+- [ ] `crates/brega-server/` — Sync server (Axum)
 - [ ] `crates/brega-crypto/` — Encryption primitives
 - [ ] `crates/brega-sync/` — Sync protocol and transport
 - [ ] `bindings/swift/` — UniFFI Swift bindings

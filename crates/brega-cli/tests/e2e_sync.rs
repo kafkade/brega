@@ -26,7 +26,7 @@
 //! to a per-`XDG_CONFIG_HOME` file so the two devices stay isolated. The test
 //! treats the CLI as a black box and never links its internals.
 //! `brega-server` is consumed only as a dev-dependency (it never links into
-//! the distributed Apache-2.0 CLI binary; see ADR-006).
+//! the CLI binary).
 
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 

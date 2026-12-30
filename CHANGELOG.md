@@ -84,6 +84,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+<!-- Maintainer: change the date below to the day this pull request merges, if it isn't 2026-12-30. -->
+- **brega is now licensed AGPL-3.0-only** (2026-12-30, #307), all of it,
+  following kafkade's [licensing decision](https://github.com/kafkade/kafkade-core/blob/main/docs/licensing.md)
+  and the amended [ADR-006](docs/adr/ADR-006-licensing-dual-license.md):
+  anyone who distributes a changed version, or runs a changed server for
+  others, must offer its source. Before, everything except the sync server
+  was Apache-2.0. The brega name, mark and icon are covered by the new
+  [names policy](TRADEMARKS.md), and material from elsewhere is listed in
+  [THIRD_PARTY.md](THIRD_PARTY.md). Releases up to v0.5.0 stay available under
+  their earlier licences. Outside code isn't accepted for now, so the DCO
+  sign-off is gone ([CONTRIBUTING](CONTRIBUTING.md)). Settings → About links
+  to the new licence.
 - **Planned encryption design (not built)**: brega will use the shared
   kafkade vault format (ADR-025). The database key stays on the device and
   encryption can't be turned off. The sync key stays out of iCloud Keychain

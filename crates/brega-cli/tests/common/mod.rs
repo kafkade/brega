@@ -6,7 +6,7 @@
 //! and several servers, can coexist in one test.
 //!
 //! `brega-server` is consumed only as a dev-dependency; it never links into the
-//! distributed Apache-2.0 CLI binary (ADR-006).
+//! CLI binary.
 
 // Each integration-test binary uses a different subset of this harness, so
 // per-binary dead-code warnings are expected and not meaningful.
