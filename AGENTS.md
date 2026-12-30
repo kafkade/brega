@@ -285,8 +285,9 @@ edits, uncommitted, when asked:
   Other targets build vendored OpenSSL (slower first build, needs Perl on
   Windows). `.cargo/config.toml` pins `IPHONEOS_DEPLOYMENT_TARGET` so the C and
   Rust iOS builds link.
-- `deny.toml` ignores specific RUSTSEC advisories with reasons; review them
-  rather than adding blanket ignores.
+- `deny.toml` ignores no RUSTSEC advisories today. Fix an advisory by updating
+  the dependency first; ignore one only with a reason, and remove the entry
+  when cargo-deny reports `advisory-not-detected`.
 - The release workflow uses `--notes-file` so CHANGELOG text isn't shell-parsed.
 - `foreign_keys` is not enabled on production connections yet; sync writes
   must still avoid delete-and-reinsert (it would fire `ON DELETE` actions once
