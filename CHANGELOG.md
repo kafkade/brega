@@ -165,6 +165,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Lists ordered by time (annotations, time blocks, focus sessions) could show
   items out of order when a timestamp's fractional seconds ended in zero (most
   often on Windows); stored timestamps now sort chronologically.
+- **Accessibility at first launch and unlock** (#244, N-08): at the largest
+  text sizes the welcome, unlock, and recovery screens scroll instead of
+  cutting off text, the recovery code field shows a placeholder that fits,
+  and the sync status in Settings stacks under its icon. "I have a recovery
+  code", "Restore from a backup", "Use recovery code", and "Back" are easier
+  to tap, and error messages use a red that's readable against the
+  background.
 
 ### Security
 

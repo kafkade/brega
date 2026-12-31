@@ -55,7 +55,7 @@ struct RecoveryCodeView: View {
                 if mismatch {
                     Text("That doesn't match the last group of your code.")
                         .font(.caption)
-                        .foregroundStyle(.red)
+                        .foregroundStyle(BregaTheme.Colors.destructive)
                 }
 
                 Button(action: confirm) {

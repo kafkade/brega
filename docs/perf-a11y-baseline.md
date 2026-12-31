@@ -26,20 +26,35 @@ fails over 50 ms.
 cargo test --release -p brega-uniffi --test perf_baseline -- --ignored --nocapture
 ```
 
-Measured 2026-12-03 on an Apple M4 Pro Mac (54,031 events):
+Measured on an Apple M4 Pro Mac (54,031 events). "Before" and "After" are
+2026-12-03, around the fix below; the last column is 2026-12-31, after iCloud
+sync (spec 001) and spec 002, taken while other projects' tests were running
+(load average 20–70), so it can only be slower than on a quiet machine:
 
-| Screen or action | Before | After |
+| Screen or action | Before | After | 2026-12-31 |
+| --- | ---: | ---: | ---: |
+| Task list (`list_tasks` + `list_areas`) | 91.7 ms | 26.1 ms | 25.5 ms |
+| Task details | 0.1 ms | 0.1 ms | 0.1 ms |
+| Timer screen (today's totals, blocks, focus) | 97.6 ms | 32.5 ms | 32.9 ms |
+| Totals this week | 94.9 ms | 28.4 ms | 29.0 ms |
+| Weekly Review | 93.0 ms | 28.7 ms | 29.4 ms |
+| Habits overview | 2.8 ms | 2.8 ms | 2.9 ms |
+| Add task | 1.0 ms | 0.9 ms | 1.2 ms |
+| Edit task | 0.5 ms | 0.4 ms | 0.6 ms |
+| Start + stop timer | 0.8 ms | 0.9 ms | 1.0 ms |
+| Check off + undo habit | 2.9 ms | 2.9 ms | 3.2 ms |
+
+Since spec 001, it also times the sync calls an action may have to wait
+for, each against the whole 100 ms budget (2026-12-31, same run):
+
+| Sync call | Median | Max |
 | --- | ---: | ---: |
-| Task list (`list_tasks` + `list_areas`) | 91.7 ms | 26.1 ms |
-| Task details | 0.1 ms | 0.1 ms |
-| Timer screen (today's totals, blocks, focus) | 97.6 ms | 32.5 ms |
-| Totals this week | 94.9 ms | 28.4 ms |
-| Weekly Review | 93.0 ms | 28.7 ms |
-| Habits overview | 2.8 ms | 2.8 ms |
-| Add task | 1.0 ms | 0.9 ms |
-| Edit task | 0.5 ms | 0.4 ms |
-| Start + stop timer | 0.8 ms | 0.9 ms |
-| Check off + undo habit | 2.9 ms | 2.9 ms |
+| Outbox drain, slowest call | 44.1 ms | 44.1 ms |
+| Restored copy relay, slowest call | 89.9 ms | 89.9 ms |
+| Outbound after an edit (collect) | 59.2 ms | 107.7 ms |
+| Apply a pulled change | 41.1 ms | 70.4 ms |
+
+A one-off catch-up after an upgrade (46 events in 337 ms) isn't budgeted.
 
 Fix: loading all tasks ran three queries per task (dependencies, tags,
 checklist). It now runs one query each for all tasks.
@@ -77,7 +92,8 @@ only log today), and all timers are logged around the time of the run, so
 today's and this week's totals carry every block. Building the fixture
 takes 5–7 minutes on an M4 Pro Mac. Run it in Release, as shipped (the
 Rust core is always the optimized `apple-ffi` build from
-`cargo xtask xcframework`).
+`cargo xtask xcframework`). Release test builds leave out the tests that need
+the debug-only in-memory iCloud zone.
 
 Mac:
 
@@ -109,23 +125,23 @@ A valid run says `Executed 1 test, with 0 failures` (not "skipped") and
 prints the table; it's also attached to the test result as "Device
 timings".
 
-Measured 2026-12-03 (Release; 52,031 events). Fill in the iPhone column
-from your run:
+Measured in Release with 52,031 events. Fill in the iPhone column from your
+run:
 
-| Screen or action | Mac16,7 (M4 Pro), macOS 27.2.1 | iPhone |
-| --- | ---: | ---: |
-| Today / Inbox / Upcoming / Logbook / area list | 46.5–48.5 ms | |
-| Task details | 0.3 ms | |
-| Task details, fresh client (vault already open) | 48.4 ms | |
-| Timer screen (idle / focus on a task) | 25.6 / 25.7 ms | |
-| Timer totals, this week | 15.6 ms | |
-| Weekly Review | 15.7 ms | |
-| Habits (no history) | 0.5 ms | |
-| Add task + Today reload | 49.8 ms | |
-| Edit task + details reload | 1.5 ms | |
-| Complete from Today + reload | 50.7 ms | |
-| Timer screen: start / stop timer + reload | 25.2 / 25.1 ms | |
-| Check off / undo habit + reload (no history) | 1.1 / 1.0 ms | |
+| Screen or action | Mac16,7 (M4 Pro), macOS 27.2.1, 2026-12-03 | Mac16,7, macOS 27.3.1, 2026-12-31 | iPhone |
+| --- | ---: | ---: | ---: |
+| Today / Inbox / Upcoming / Logbook / area list | 46.5–48.5 ms | 44.1–46.4 ms | |
+| Task details | 0.3 ms | 0.3 ms | |
+| Task details, fresh client (vault already open) | 48.4 ms | 44.0 ms | |
+| Timer screen (idle / focus on a task) | 25.6 / 25.7 ms | 23.2 / 23.4 ms | |
+| Timer totals, this week | 15.6 ms | 14.2 ms | |
+| Weekly Review | 15.7 ms | 14.4 ms | |
+| Habits (no history) | 0.5 ms | 0.5 ms | |
+| Add task + Today reload | 49.8 ms | 46.4 ms | |
+| Edit task + details reload | 1.5 ms | 0.8 ms | |
+| Complete from Today + reload | 50.7 ms | 46.9 ms | |
+| Timer screen: start / stop timer + reload | 25.2 / 25.1 ms | 25.9 / 25.7 ms | |
+| Check off / undo habit + reload (no history) | 1.1 / 1.0 ms | 1.0 / 0.9 ms | |
 
 ## N-08: accessibility
 
@@ -135,9 +151,12 @@ color alone.
 ### Automated audit
 
 `AccessibilityUITests` (UI tests; CI runs them [nightly](ci-jobs.md)) adds a task, an area, and a habit,
-then runs Xcode's accessibility audit on every main screen on iPhone:
-recovery code, Today, Inbox, task details, Lists, Weekly Review, Habits,
-habit details, Timer, Focus (idle and running), and Settings. It runs twice:
+then runs Xcode's accessibility audit on every main screen on iPhone, with
+iCloud on (an empty in-memory iCloud zone): welcome, recovery code entry,
+the new recovery code, the new area, task, and habit editors, Today, Inbox,
+task details, Lists, Weekly Review, Habits, habit details, Timer, Focus
+(idle and running), Settings (top, and its sync and backup sections), and
+unlock. It runs twice:
 
 - **Default text size:** labels and descriptions, contrast, hit areas,
   traits, and element detection.
@@ -149,11 +168,18 @@ Both pass. Not counted as failures, with reasons recorded in the test:
 - Contrast that "nearly passed" (the system's own secondary text styles).
 - Contrast of disabled controls (exempt under WCAG 1.4.3).
 - Contrast of, and unlocatable reports for, content under or within 44 pt
-  above the translucent tab bar. On iOS 26 the audit measures it against the
-  bar's blurred edge: a footer rendered at 5.4:1 was flagged there and passed
-  once scrolled away (checked on screenshots).
-- Three system list labels with an icon reported as clipped at AX5 but fully
-  visible: Lists › Logbook, an area row, Weekly Review › "Nothing planned".
+  above the translucent tab bar, or under or within 44 pt below the
+  navigation bar. On iOS 26 the audit measures it against the bar's blurred
+  edge: a footer rendered at 5.4:1 was flagged there and passed once scrolled
+  away (checked on screenshots).
+- Contrast of rows behind the keyboard in the editors, measured against the
+  keyboard's blur.
+- Dynamic Type of the editors' Cancel and Add toolbar buttons: system bar
+  items, which iOS caps in size; a long press shows them enlarged (Large
+  Content Viewer).
+- System list labels with an icon reported as clipped at AX5 but fully
+  visible: Lists › Logbook, an area row, Weekly Review › "Nothing planned";
+  and the new area's name field, whose placeholder shows in full.
 
 ### Fixed
 
@@ -170,6 +196,11 @@ Both pass. Not counted as failures, with reasons recorded in the test:
 | Focus screens cut off text at large sizes | Scroll, and text wraps |
 | Timer title field cut off at large sizes | Grows to more lines |
 | Habit check-off button read only "Done today" | Named after its habit; state is its value |
+| Welcome, unlock, and recovery screens cut off text at large sizes ("Tasks, focus, time, and habit…") | The screen scrolls, and text wraps |
+| "I have a recovery code", "Restore from a backup", "Use recovery code", "Back" were 19 pt tall | At least 44 pt on iPhone |
+| Recovery code placeholder (30 characters) didn't fit its field at large sizes | "Recovery code" at accessibility sizes |
+| Sync status squeezed beside its icon at large sizes | Stacked at accessibility sizes |
+| Error messages (vault, recovery code, conflict, Settings) in system red, below 4.5:1 | Accessible red, as elsewhere |
 
 ### VoiceOver walkthrough (manual)
 
@@ -178,31 +209,36 @@ well, in order, and announce changes. On the iPhone, with VoiceOver on
 (Settings › Accessibility › VoiceOver) and a few tasks, an area, and two
 habits:
 
-1. **Unlock and Today.** Swipe through Today. Each task is one element that
+1. **Onboarding.** Before creating a vault, swipe through the welcome
+   screen and "I have a recovery code". Create a vault; the new code reads
+   as its characters, and the confirmation field says what to type. The
+   audit can't reach restoring a backup (a file picker), the vault found in
+   iCloud, or the vault conflict screen: walk them when you next meet them.
+2. **Unlock and Today.** Swipe through Today. Each task is one element that
    reads its title and its details (priority as "High priority" or "Medium
    priority", planned day, due date, estimate) in a sensible order; Low
    priority has no badge in lists. Nothing reads as just "button" or
    "image".
-2. **Complete a task.** First open the rotor's Buttons list: can you tell
+3. **Complete a task.** First open the rotor's Buttons list: can you tell
    which task each complete button belongs to? Then complete a task from its
    row. It leaves Today; check it's in Lists › Logbook as done.
-3. **Task details.** Title, area, estimate, and tracked time read with their
+4. **Task details.** Title, area, estimate, and tracked time read with their
    values. Set Low priority, then None, in the editor; both are announced.
-4. **Timer.** Start a timer from the task. The running timer reads its
+5. **Timer.** Start a timer from the task. The running timer reads its
    title and elapsed time; Stop is reachable and labelled.
-5. **Focus.** Start focus. The countdown reads its phase and the time left
+6. **Focus.** Start focus. The countdown reads its phase and the time left
    when you move to it, and VoiceOver doesn't speak it every second on its
    own. After Pause or Resume, note whether the change is announced; moving
    back to the countdown must read the new state.
-6. **Habits.** With two habits, each check-off button reads its habit's name
+7. **Habits.** With two habits, each check-off button reads its habit's name
    and "Not done today". Double-tap: note whether the change is announced;
    moving away and back must read "Done today", and "Not done today" after
    undo. Streak and level read as words, not symbols.
-7. **Weekly Review and Settings.** Swipe through both; headings and values
-   read in visual order.
-8. **Largest text.** Settings › Accessibility › Display & Text Size ›
+8. **Weekly Review and Settings.** Swipe through both, including Settings'
+   sync and backup sections; headings and values read in visual order.
+9. **Largest text.** Settings › Accessibility › Display & Text Size ›
    Larger Text: turn on Larger Accessibility Sizes, then move the slider to
-   the maximum. Repeat 1, 3, 5, and 6: nothing is cut off, every control can
+   the maximum. Repeat 2, 4, 6, and 7: nothing is cut off, every control can
    be reached by scrolling, and lists show without a visible delay.
 
 Mac: VoiceOver (⌘F5) through Today, task details, and Habits, and the

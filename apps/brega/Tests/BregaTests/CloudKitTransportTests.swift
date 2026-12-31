@@ -4,6 +4,10 @@ import XCTest
 @testable import Brega
 import BregaSwift
 
+// The in-memory iCloud zone exists in debug builds only; Release test runs
+// (the on-device timings, N-07) leave these tests out.
+#if DEBUG
+
 /// The iCloud feed layout (ADR-024) over ``FakeSyncDatabase``: order,
 /// idempotent pushes, conflicts, gaps, resets, large blobs, versions, and
 /// outages (spec 001 FR-008, FR-009, FR-011, FR-015, SC-006).
@@ -288,3 +292,5 @@ final class CloudKitTransportTests: XCTestCase {
         }
     }
 }
+
+#endif

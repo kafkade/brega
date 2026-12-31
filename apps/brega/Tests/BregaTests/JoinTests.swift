@@ -4,6 +4,10 @@ import XCTest
 @testable import Brega
 import BregaSwift
 
+// The in-memory iCloud zone exists in debug builds only; Release test runs
+// (the on-device timings, N-07) leave these tests out.
+#if DEBUG
+
 /// A second device joining the vault in iCloud, recovery with the code, and
 /// a device whose own vault differs from iCloud's (spec 001 Stories 1 and 3,
 /// FR-002–FR-005, FR-012, FR-013).
@@ -279,3 +283,5 @@ final class JoinTests: XCTestCase {
         XCTAssertEqual(after, saves)
     }
 }
+
+#endif
