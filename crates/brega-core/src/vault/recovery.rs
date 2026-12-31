@@ -26,6 +26,9 @@ const RECOVERY_WRAP_INFO: &[u8] = b"brega/v3/recovery-wrap";
 /// Characters in a recovery code, without separators.
 pub const RECOVERY_CODE_LEN: usize = 26;
 
+/// Length of [`RecoveryCode::to_display`]'s output: five groups and four dashes.
+const DISPLAY_LEN: usize = RECOVERY_CODE_LEN + 4;
+
 /// A recovery code. Never logged; `Debug` is redacted.
 pub struct RecoveryCode(SecretBytes<16>);
 
@@ -80,14 +83,19 @@ impl RecoveryCode {
     #[must_use]
     pub fn to_display(&self) -> Zeroizing<String> {
         let raw = self.encode();
-        Zeroizing::new(format!(
-            "{}-{}-{}-{}-{}",
-            &raw[0..5],
-            &raw[5..10],
-            &raw[10..15],
-            &raw[15..20],
-            &raw[20..]
-        ))
+        // Pre-sized and filled in place: a reallocation would free an unwiped
+        // partial copy of the code.
+        let mut shown = Zeroizing::new(String::with_capacity(DISPLAY_LEN));
+        for (i, (start, end)) in [(0, 5), (5, 10), (10, 15), (15, 20), (20, RECOVERY_CODE_LEN)]
+            .into_iter()
+            .enumerate()
+        {
+            if i > 0 {
+                shown.push('-');
+            }
+            shown.push_str(&raw[start..end]);
+        }
+        shown
     }
 
     fn encode(&self) -> Zeroizing<String> {
@@ -216,6 +224,14 @@ mod tests {
             let parsed = RecoveryCode::parse(&variant).unwrap();
             assert_eq!(*parsed.to_display(), *shown, "{variant}");
         }
+    }
+
+    #[test]
+    fn display_is_built_in_one_allocation() {
+        // A reallocation would free an unwiped partial copy of the code.
+        let shown = RecoveryCode::generate().unwrap().to_display();
+        assert_eq!(shown.len(), DISPLAY_LEN);
+        assert_eq!(shown.capacity(), DISPLAY_LEN);
     }
 
     #[test]

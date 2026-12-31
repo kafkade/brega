@@ -22,18 +22,19 @@ pub fn encode(data: &[u8]) -> String {
     }
     let num_chars = (data.len() * 8).div_ceil(5);
     let mut out = Vec::with_capacity(num_chars);
-    let mut buf: u64 = 0;
+    // Holds bits of the input, which is often a secret: wiped when dropped.
+    let mut buf = zeroize::Zeroizing::new(0_u64);
     let mut bits: u32 = 0;
     for &byte in data {
-        buf = (buf << 8) | u64::from(byte);
+        *buf = (*buf << 8) | u64::from(byte);
         bits += 8;
         while bits >= 5 {
             bits -= 5;
-            out.push(ALPHABET[((buf >> bits) & 0x1F) as usize]);
+            out.push(ALPHABET[((*buf >> bits) & 0x1F) as usize]);
         }
     }
     if bits > 0 {
-        out.push(ALPHABET[((buf << (5 - bits)) & 0x1F) as usize]);
+        out.push(ALPHABET[((*buf << (5 - bits)) & 0x1F) as usize]);
     }
     String::from_utf8(out).unwrap_or_default()
 }
@@ -69,14 +70,15 @@ pub fn decode(input: &str, expected_bytes: usize) -> Result<Vec<u8>, Error> {
 
     // Sized so it never reallocates (a reallocation would free an unwiped copy).
     let mut result = zeroize::Zeroizing::new(Vec::with_capacity(values.len() * 5 / 8 + 1));
-    let mut buf: u64 = 0;
+    // Holds bits of the decoded secret: wiped when dropped, on every return.
+    let mut buf = zeroize::Zeroizing::new(0_u64);
     let mut bits: u32 = 0;
     for &val in values.iter() {
-        buf = (buf << 5) | u64::from(val);
+        *buf = (*buf << 5) | u64::from(val);
         bits += 5;
         while bits >= 8 {
             bits -= 8;
-            result.push(((buf >> bits) & 0xFF) as u8);
+            result.push(((*buf >> bits) & 0xFF) as u8);
         }
     }
     if result.len() < expected_bytes {

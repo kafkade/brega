@@ -158,19 +158,27 @@ public final class BregaWorkspace: @unchecked Sendable {
     /// Create a new vault package at `path` the app way: a fresh Vault Key
     /// and recovery code, no password.
     ///
+    /// The code comes from a one-time call on the new workspace rather than
+    /// from the creation result, so the core leaves no unwiped copy of it
+    /// (spec 002).
+    ///
     /// - Returns: The open workspace, the 32-byte Vault Key to store in the
     ///   Keychain, and the recovery code to show the user exactly once.
     public static func createVault(
         path: String,
         deviceLabel: String? = nil
     ) async throws -> (workspace: BregaWorkspace, vaultKey: Data, recoveryCode: String) {
-        let result = try await performStatic {
-            try BregaFFI.createVault(path: path, deviceLabel: deviceLabel)
+        let (result, code) = try await performStatic {
+            let created = try BregaFFI.createVault(path: path, deviceLabel: deviceLabel)
+            guard let code = created.workspace.takeNewRecoveryCode() else {
+                throw BregaError.InvalidState(message: "the new vault's recovery code is missing")
+            }
+            return (created, code)
         }
         return (
             BregaWorkspace(handle: result.workspace, path: path),
             result.vaultKey,
-            result.recoveryCode
+            code
         )
     }
 

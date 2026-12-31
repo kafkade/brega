@@ -774,6 +774,10 @@ mod tests {
         let dir = tempdir().expect("tempdir");
         let path = |name: &str| dir.path().join(name).to_string_lossy().to_string();
         let created = create_vault(path("a.bregavault"), Some("iPhone".into())).expect("create");
+        let created_code = created
+            .workspace
+            .take_new_recovery_code()
+            .expect("the new code");
         let ws = &created.workspace;
         ws.add_task(task_input("kept")).expect("task");
         let written = ws.create_backup(path("b.bregabak")).expect("backup");
@@ -790,7 +794,7 @@ mod tests {
         let restored = restore_backup(
             path("b.bregabak"),
             path("new.bregavault"),
-            created.recovery_code.clone(),
+            created_code.clone(),
         )
         .expect("restore");
         let titles: Vec<String> = restored
@@ -825,12 +829,12 @@ mod tests {
 
         // A wrong code, a damaged file, or another vault's backup: refused.
         let other = create_vault(path("x.bregavault"), None).expect("other");
+        let other_code = other
+            .workspace
+            .take_new_recovery_code()
+            .expect("the new code");
         assert!(matches!(
-            restore_backup(
-                path("b.bregabak"),
-                path("w.bregavault"),
-                other.recovery_code
-            ),
+            restore_backup(path("b.bregabak"), path("w.bregavault"), other_code),
             Err(BregaError::InvalidCredentials)
         ));
         let mut bytes = std::fs::read(path("b.bregabak")).expect("read");
@@ -841,7 +845,7 @@ mod tests {
             restore_backup(
                 path("t.bregabak"),
                 path("t.bregavault"),
-                created.recovery_code.clone()
+                created_code.clone()
             )
             .is_err()
         );
@@ -852,16 +856,53 @@ mod tests {
         // Never over an existing vault: it could hold newer data.
         ws.lock().expect("lock");
         assert!(matches!(
-            restore_backup(
-                path("b.bregabak"),
-                path("a.bregavault"),
-                created.recovery_code.clone()
-            ),
+            restore_backup(path("b.bregabak"), path("a.bregavault"), created_code),
             Err(BregaError::InvalidState { .. })
         ));
         let kept =
             open_vault_with_key(path("a.bregavault"), created.vault_key.clone()).expect("open");
         assert_eq!(kept.list_tasks().expect("tasks").len(), 2, "untouched");
+    }
+
+    #[test]
+    fn a_new_code_is_handed_over_without_a_copy() {
+        let code = brega_core::vault::RecoveryCode::generate().expect("code");
+        let mut shown = code.to_display();
+        let at = shown.as_ptr();
+        let handed = lifecycle::hand_over(&mut shown);
+        assert_eq!(handed.as_ptr(), at, "moved, not cloned");
+        assert_eq!(handed.len(), 30);
+        assert!(shown.is_empty(), "nothing left behind to wipe");
+    }
+
+    #[test]
+    fn a_created_vault_gives_its_code_once() {
+        let dir = tempdir().expect("tempdir");
+        let path = dir
+            .path()
+            .join("once.bregavault")
+            .to_string_lossy()
+            .to_string();
+        let created = create_vault(path.clone(), None).expect("create");
+        let code = created
+            .workspace
+            .take_new_recovery_code()
+            .expect("the new code");
+        assert_eq!(code.len(), 30);
+        assert!(
+            created.workspace.take_new_recovery_code().is_none(),
+            "only once"
+        );
+        created.workspace.lock().expect("lock");
+
+        let opened = open_vault_with_key(path.clone(), created.vault_key.clone()).expect("open");
+        assert!(
+            opened.take_new_recovery_code().is_none(),
+            "an opened vault has none"
+        );
+        opened.lock().expect("lock");
+        let recovered = recover_vault(path, code).expect("the code opens the vault");
+        assert_eq!(recovered.vault_key, created.vault_key);
     }
 
     #[test]
@@ -873,8 +914,12 @@ mod tests {
             .to_string_lossy()
             .to_string();
         let created = create_vault(path.clone(), Some("iPhone".into())).expect("create");
+        let created_code = created
+            .workspace
+            .take_new_recovery_code()
+            .expect("the new code");
         assert_eq!(created.vault_key.len(), 32);
-        assert_eq!(created.recovery_code.len(), 30);
+        assert_eq!(created_code.len(), 30);
         created.workspace.lock().expect("lock");
 
         let info = vault_info(path.clone()).expect("info");
@@ -890,7 +935,7 @@ mod tests {
         ws.lock().expect("lock");
 
         assert!(matches!(
-            recover_vault(path.clone(), created.recovery_code.clone()),
+            recover_vault(path.clone(), created_code),
             Err(BregaError::InvalidCredentials)
         ));
         let recovered = recover_vault(path.clone(), new_code.to_lowercase()).expect("recover");
@@ -952,10 +997,11 @@ mod tests {
         let dir = tempdir().expect("tempdir");
         let path = |n: &str| dir.path().join(n).to_string_lossy().to_string();
         let a = create_vault(path("a.bregavault"), Some("iPhone".into())).expect("create");
+        let a_code = a.workspace.take_new_recovery_code().expect("the new code");
         a.workspace.add_task(titled("from a")).expect("task");
         let sealed = a
             .workspace
-            .seal_icloud_headers(a.recovery_code.clone())
+            .seal_icloud_headers(a_code.clone())
             .expect("seal");
         let header_k = a.workspace.seal_icloud_header_key().expect("seal k");
         assert_ne!(header_k, sealed.key, "fresh salt per seal");
@@ -981,31 +1027,33 @@ mod tests {
         let c = join_vault_with_code(
             path("c.bregavault"),
             sealed.recovery.clone(),
-            a.recovery_code.to_lowercase(),
+            a_code.to_lowercase(),
             None,
         )
         .expect("join with code");
         assert_eq!(c.vault_key, a.vault_key);
 
         let wrong_code = create_vault(path("x.bregavault"), None).expect("other");
+        let wrong = wrong_code
+            .workspace
+            .take_new_recovery_code()
+            .expect("the new code");
         for result in [
             join_vault_with_code(
                 path("d.bregavault"),
                 sealed.recovery.clone(),
-                wrong_code.recovery_code.clone(),
+                wrong.clone(),
                 None,
             )
             .map(|_| ()),
             join_vault_with_key(
                 path("d.bregavault"),
                 sealed.key.clone(),
-                wrong_code.vault_key.clone(),
+                wrong_code.vault_key,
                 None,
             )
             .map(|_| ()),
-            a.workspace
-                .seal_icloud_headers(wrong_code.recovery_code)
-                .map(|_| ()),
+            a.workspace.seal_icloud_headers(wrong).map(|_| ()),
             sealed_header_vault_id(sealed.recovery.clone(), a.vault_key.clone()).map(|_| ()),
         ] {
             assert!(
@@ -1028,9 +1076,10 @@ mod tests {
         let dir = tempdir().expect("tempdir");
         let path = |n: &str| dir.path().join(n).to_string_lossy().to_string();
         let a = create_vault(path("a.bregavault"), None).expect("create");
+        let a_code = a.workspace.take_new_recovery_code().expect("the new code");
         let first = a
             .workspace
-            .seal_icloud_headers(a.recovery_code.clone())
+            .seal_icloud_headers(a_code.clone())
             .expect("seal");
         let b = join_vault_with_key(path("b.bregavault"), first.key, a.vault_key.clone(), None)
             .expect("join");
@@ -1044,7 +1093,7 @@ mod tests {
         assert!(!b.adopt_header(resealed.key).expect("again"));
         b.lock().expect("lock");
         assert!(matches!(
-            recover_vault(path("b.bregavault"), a.recovery_code),
+            recover_vault(path("b.bregavault"), a_code),
             Err(BregaError::InvalidCredentials)
         ));
         recover_vault(path("b.bregavault"), new_code).expect("the new code opens b");
