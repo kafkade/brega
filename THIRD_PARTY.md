@@ -11,14 +11,6 @@ Everything else is brega's own, under brega's licence, including the test data:
 the tests build their vaults, events and tasks themselves, and the dormant
 importers' samples are written inside their tests.
 
-## Fonts
-
-- **IBM Plex** and **Space Grotesk**, used by `brand/build.py` for the wordmark,
-  lockups and `brand/preview.html`. They aren't in the app.
-- **License**: SIL Open Font License 1.1, with the licence files alongside
-  (`brand/fonts/OFL-IBMPlex.txt`, `brand/fonts/OFL-SpaceGrotesk.txt`).
-- **Files**: `brand/fonts/`
-
 ## Code of Conduct
 
 - **Source**: the [Contributor Covenant](https://www.contributor-covenant.org),
