@@ -81,6 +81,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with the recovery code you had when it was made, or with no code when the
   device already has the vault key from iCloud Keychain. Restoring never
   replaces an existing vault, and a wrong code or a damaged file is refused.
+- **The brega app icon** (#318): the ember dot and arrow, cut from paper, on
+  the Home Screen and in the Mac Dock, in light, dark, tinted and clear
+  appearances. The README logo uses the same redrawn mark.
 
 ### Changed
 

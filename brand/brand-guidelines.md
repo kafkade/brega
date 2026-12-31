@@ -1,132 +1,39 @@
-# brega — Brand Guidelines
+# brega brand files
 
-brega is a kafkade app. Its identity follows the
-[kafkade brand](https://github.com/kafkade/kafkade.com/blob/main/brand/brand-guidelines.md)
-(Flexoki palette, Space Grotesk and IBM Plex, lowercase names) and adds one
-mark of its own.
+These are brega's name, mark, and icons. They are generated files: kafkade draws them in
+its private brand repository and copies them in here. Don't edit them in this repository;
+ask the maintainer for a change to the mark. CI checks every file against
+[`SHA256SUMS`](SHA256SUMS).
 
-It follows the [kafkade app system](https://github.com/kafkade/brand) and shares it with its siblings
-[toku](https://github.com/kafkade/toku/blob/main/brand/brand-guidelines.md),
-[fond](https://github.com/kafkade/fond/blob/main/brand/brand-guidelines.md), and
-[ldgr](https://github.com/kafkade/ldgr/blob/main/brand/brand-guidelines.md): a flat
-mark on the rounded tile and the ember dot as the family signature. Each app owns
-one colour: brega signal yellow `#D0A215`, toku deep teal `#1C6C66`, fond deep olive
-`#536907`, ldgr navy `#163B66`.
+The mark is the ember dot, then an arrow: you are here, this is next. Both are cut from
+paper on brega's signal-yellow tile.
 
-Open [preview.html](preview.html) in a browser to see every variation side by
-side.
+## What the files are
 
-## The mark
-
-An ember dot followed by an arrow on a signal-yellow tile: **you are here, this
-is next.** brega captures what comes in, plans it against your capacity, and
-keeps you moving to the next thing; the mark is that last part.
-
-- **The dot** is the kafkade family signature, shared across kafkade apps. Keep
-  it ember (`#AF3029`, or `#D14D41` on dark) in every colour rendering.
-- **The arrow** is brega's own: one 96-unit stroke on the 1024 grid, round caps,
-  a right-angle head. Never filled, doubled, or rotated.
-- The pair is shifted 10 units left so the arrowhead's weight sits on centre.
-
-## Name
-
-- Always lowercase: **brega**, including at the start of a sentence and in
-  titles. The App Store display name is `brega`.
-- The endorsement line is **by kafkade**, set in IBM Plex Mono.
-
-## Colour
-
-| Name | Hex | Role |
-| --- | --- | --- |
-| Signal yellow | `#D0A215` | Light tile; arrow on dark. brega's own colour. |
-| Ember | `#AF3029` | The dot (light). kafkade's accent. |
-| Ember, dark | `#D14D41` | The dot (dark). |
-| Ink | `#282726` | Arrow on light. |
-| Wordmark ink | `#1C1B1A` | Wordmark on light backgrounds. |
-| Night | `#1C1B1A` | Dark tile. |
-| Paper | `#FFFCF0` | Light background; wordmark on dark. |
-
-Signal yellow is for the mark and for brega-specific highlights. Interface and
-text colours come from the kafkade Flexoki tokens.
-
-Every kafkade app's tile colour and measured contrast are in the
-[colour registry](https://github.com/kafkade/brand/blob/main/docs/colour-registry.md).
-
-## Typography
-
-- **Wordmark:** Space Grotesk SemiBold, tracking −0.02em, outlined in the SVGs
-  so it renders without the font installed.
-- **Display:** Space Grotesk. **Body:** IBM Plex Sans. **Labels and code:** IBM
-  Plex Mono.
-- In the app, use the platform system fonts (SF Pro) for interface text and
-  reserve the brand faces for marketing surfaces.
-
-## Variations
-
-| Use | File |
+| Folder | Files |
 | --- | --- |
-| App icon, light (default) | `assets/brega-icon-light.svg` |
-| App icon, dark | `assets/brega-icon-dark.svg` |
-| App icon, tinted | `assets/brega-icon-tinted.svg` |
-| App icon, dimensional finish (marketing only) | `assets/brega-icon-dimensional.svg` |
-| Single-colour glyph (menu bar, templates, favicons on busy backgrounds) | `assets/brega-glyph.svg` |
-| Wordmark only | `assets/brega-wordmark.svg` |
-| Horizontal lockup, light backgrounds | `assets/brega-lockup-horizontal-paper.svg` |
-| Horizontal lockup, dark backgrounds | `assets/brega-lockup-horizontal-night.svg` |
-| Horizontal lockup, on signal yellow | `assets/brega-lockup-horizontal-yellow.svg` |
-| Stacked lockup, light / dark | `assets/brega-lockup-stacked-paper.svg`, `assets/brega-lockup-stacked-night.svg` |
-| GitHub social preview | `social/banner-github-1280x640.png` (upload in repository settings) |
+| `assets/` | `brega-icon-{light,dark,tinted}.svg`: the icon on its rounded tile, for documents, websites, and presentations; `brega-glyph.svg`: the single-colour mark; `brega-wordmark.svg`: the name alone; `brega-lockup-horizontal-{paper,night,yellow}.svg` and `brega-lockup-stacked-{paper,night}.svg`: mark and name together, for light, dark, and signal-yellow backgrounds |
+| `assets/app-icon/` | `brega.icon`: the Icon Composer document the app uses, with flat layers for light, dark, tinted, and clear (the system adds the light and shadows); `brega-appicon-{light,dark,tinted}-1024.svg` and `.png`: 1024 px full-bleed masters with the shadows drawn in, for the web and older asset catalogs; `layers/`: the arrow and the dot as separate layers, back to front |
+| `social/` | `banner-github-1280x640.svg` and `.png`: the repository's social preview |
+| `SHA256SUMS` | The checksum of every file above |
 
-`brega-icon-*.svg` include the rounded tile and are for documents, websites, and
-presentations. Use the full-bleed sources below for the real app icon.
+## Using the logo
 
-## App icon (Xcode)
+Do:
 
-`assets/app-icon/` holds full-bleed squares with no rounded corners and no
-transparency; iOS and macOS apply the mask:
+- write the name in lowercase: **brega**;
+- use the files as they are, with the lockup that suits the background;
+- keep at least one dot diameter clear around the icon and any lockup.
 
-- `brega-appicon-{light,dark,tinted}-1024.svg` and `.png`: one 1024×1024 image
-  per iOS 26 appearance.
-- `layers/dot.svg` and `layers/arrow.svg`: separate foreground layers for
-  Icon Composer (`.icon`), with signal yellow `#D0A215` as the background fill.
-  Let the system add the Liquid Glass highlights; don't bake shadows or
-  gradients into the layers.
+Don't:
 
-## Clear space and minimum size
+- fill, double, or rotate the arrow, or swap its colour with the dot's;
+- recolour the mark or the ember dot;
+- put the light icon on a signal-yellow background (use the dark icon, as the yellow lockup does);
+- stretch, rotate, mirror, outline, or add effects to any file;
+- set the wordmark in another typeface, in capitals, or with a capital B;
+- use another kafkade app's colour as brega's tile;
+- use the name or logo to suggest that kafkade made or endorses something it didn't.
 
-- Keep at least one dot diameter clear around the icon and around any lockup.
-- The icon holds down to 16 px. Below 24 px in a lockup, drop "by kafkade".
-
-## Don't
-
-- Recolour the dot, or swap the dot and arrow colours.
-- Add the Latin, mountain, or beetle motifs to the mark; those were explored
-  and rejected.
-- Put the light icon on signal yellow (use the dark icon, as in the yellow
-  lockup).
-- Set the wordmark in another typeface, in capitals, or with a capital B.
-- Stretch, rotate, outline, or add effects to any asset.
-
-## Regenerating
-
-Every SVG and `preview.html` is generated by [build.py](build.py), which
-outlines the wordmark from the fonts in `fonts/`. Edit `build.py` rather than
-the outputs, then run from the repository root:
-
-```sh
-python3 -m venv /tmp/brega-brand
-/tmp/brega-brand/bin/pip install -r brand/requirements.txt
-/tmp/brega-brand/bin/python brand/build.py
-```
-
-PNGs are exported from the SVGs at their native size (1024×1024 for app icons,
-1280×640 for the banner) with any SVG renderer, for example
-`rsvg-convert -w 1024 in.svg -o out.png`.
-
-## Licensing
-
-- The code is licensed AGPL-3.0-only. The brega name, mark, wordmark, lockups,
-  and app icon aren't part of that licence: they identify kafkade's app, and
-  [`TRADEMARKS.md`](../TRADEMARKS.md) says how they may be used.
-- The fonts in `fonts/` are distributed under the SIL Open Font License 1.1
-  (`fonts/OFL-*.txt`).
+The code is licensed AGPL-3.0-only; the name, mark, wordmark, lockups, and app icon
+aren't part of that licence. [`TRADEMARKS.md`](../TRADEMARKS.md) says how they may be used.
