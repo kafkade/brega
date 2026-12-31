@@ -34,7 +34,7 @@ struct SettingsView: View {
                 }
                 if let message = appState.errorMessage {
                     Label(message, systemImage: "exclamationmark.triangle.fill")
-                        .foregroundStyle(.red)
+                        .foregroundStyle(BregaTheme.Colors.destructive)
                         .font(.caption)
                 }
             } header: {
@@ -128,13 +128,19 @@ struct SettingsView: View {
 /// Sync status (spec 001 FR-010) and iCloud recovery setup (research R13).
 private struct SyncSettingsSection: View {
     @Environment(AppState.self) private var appState
+    @Environment(\.dynamicTypeSize) private var typeSize
     let sync: SyncCoordinator
     @State private var enteringCode = false
     @State private var code = ""
 
     var body: some View {
         Section {
-            HStack(spacing: BregaTheme.Spacing.sm) {
+            // Stacked at accessibility sizes, where a row leaves the text a
+            // narrow column beside the icon.
+            let layout = typeSize.isAccessibilitySize
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: BregaTheme.Spacing.sm))
+                : AnyLayout(HStackLayout(spacing: BregaTheme.Spacing.sm))
+            layout {
                 Image(systemName: symbol)
                     .accessibilityHidden(true)
                 Text(statusText)
@@ -148,7 +154,7 @@ private struct SyncSettingsSection: View {
                     .foregroundStyle(.secondary)
                     .accessibilityIdentifier("iCloudRecoveryNotSetUp")
                 if enteringCode {
-                    TextField("XXXXX-XXXXX-XXXXX-XXXXX-XXXXXX", text: $code)
+                    TextField(typeSize.recoveryCodePlaceholder, text: $code)
                         .font(.body.monospaced())
                         .autocorrectionDisabled()
                         .platformTextInputAutocapitalizationCharacters()

@@ -56,7 +56,7 @@ struct VaultConflictView: View {
 
                 if let message = appState.errorMessage {
                     Label(message, systemImage: "exclamationmark.triangle.fill")
-                        .foregroundStyle(.red)
+                        .foregroundStyle(BregaTheme.Colors.destructive)
                         .accessibilityIdentifier("conflictError")
                 }
             }

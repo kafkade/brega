@@ -4,6 +4,10 @@ import XCTest
 @testable import Brega
 import BregaSwift
 
+// The in-memory iCloud zone exists in debug builds only; Release test runs
+// (the on-device timings, N-07) leave these tests out.
+#if DEBUG
+
 /// App clients sharing one fake iCloud zone (spec 001). Each device has its
 /// own key store; ``syncKeychain(from:to:)`` plays iCloud Keychain.
 @MainActor
@@ -77,3 +81,5 @@ final class ICloudHarness {
         try await s.client.listTasks(filter: .inbox).map(\.title).sorted()
     }
 }
+
+#endif

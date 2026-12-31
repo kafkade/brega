@@ -7,33 +7,44 @@ struct VaultSetupView: View {
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: BregaTheme.Spacing.xxl) {
-                Spacer()
-                header
-                Spacer()
-                Group {
-                    switch appState.phase {
-                    case .welcome:
-                        WelcomeActions()
-                    case .locked:
-                        UnlockActions()
-                    case .recover, .unlocked:
-                        RecoverForm(intro: "Enter the recovery code you saved when you created the vault.")
-                    }
+            // Scrolls so nothing is cut off at large text sizes; at least as
+            // tall as the screen, so the spacers still center the content.
+            GeometryReader { proxy in
+                ScrollView {
+                    content
+                        .frame(minHeight: proxy.size.height)
                 }
-                .frame(maxWidth: 420)
-                .padding(.horizontal, BregaTheme.Spacing.xxl)
-                if let message = appState.errorMessage {
-                    Label(message, systemImage: "exclamationmark.triangle.fill")
-                        .foregroundStyle(.red)
-                        .font(.callout)
-                        .multilineTextAlignment(.center)
-                        .padding(.horizontal, BregaTheme.Spacing.xxl)
-                        .accessibilityIdentifier("vaultError")
-                }
-                Spacer()
             }
             .platformHiddenNavigationBar()
+        }
+    }
+
+    private var content: some View {
+        VStack(spacing: BregaTheme.Spacing.xxl) {
+            Spacer()
+            header
+            Spacer()
+            Group {
+                switch appState.phase {
+                case .welcome:
+                    WelcomeActions()
+                case .locked:
+                    UnlockActions()
+                case .recover, .unlocked:
+                    RecoverForm(intro: "Enter the recovery code you saved when you created the vault.")
+                }
+            }
+            .frame(maxWidth: 420)
+            .padding(.horizontal, BregaTheme.Spacing.xxl)
+            if let message = appState.errorMessage {
+                Label(message, systemImage: "exclamationmark.triangle.fill")
+                    .foregroundStyle(BregaTheme.Colors.destructive)
+                    .font(.callout)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, BregaTheme.Spacing.xxl)
+                    .accessibilityIdentifier("vaultError")
+            }
+            Spacer()
         }
     }
 
@@ -69,16 +80,14 @@ private struct WelcomeActions: View {
         VStack(spacing: BregaTheme.Spacing.md) {
             if let candidate {
                 RestoreBackupForm(candidate: candidate)
-                Button("Back") { self.candidate = nil }
-                    .font(.callout)
+                SecondaryAction("Back") { self.candidate = nil }
             } else if showRecover {
                 if case .found = appState.iCloudCheck {
                     ICloudRecoverForm()
                 } else {
                     RecoverForm(intro: "Enter the recovery code of the vault you want to open.")
                 }
-                Button("Back") { showRecover = false }
-                    .font(.callout)
+                SecondaryAction("Back") { showRecover = false }
             } else {
                 switch appState.iCloudCheck {
                 case .checking:
@@ -94,12 +103,10 @@ private struct WelcomeActions: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
-                    Button("I have a recovery code") { showRecover = true }
-                        .font(.callout)
+                    SecondaryAction("I have a recovery code") { showRecover = true }
                         .accessibilityIdentifier("showRecover")
                 }
-                Button("Restore from a backup") { picking = true }
-                    .font(.callout)
+                SecondaryAction("Restore from a backup") { picking = true }
                     .accessibilityIdentifier("restoreBackup")
             }
         }
@@ -157,8 +164,7 @@ private struct ICloudVaultOffer: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
-                Button("Recover with your code instead") { showRecover = true }
-                    .font(.callout)
+                SecondaryAction("Recover with your code instead") { showRecover = true }
                     .accessibilityIdentifier("showICloudRecover")
             } else {
                 Text("This device doesn't have the vault key from iCloud Keychain. Enter your recovery code to open it.")
@@ -201,8 +207,7 @@ private struct ICloudUnavailable: View {
             .buttonStyle(.borderedProminent)
             .controlSize(.large)
             .accessibilityIdentifier("retryICloud")
-            Button("Create a New Vault…") { confirmCreate = true }
-                .font(.callout)
+            SecondaryAction("Create a New Vault…") { confirmCreate = true }
                 .disabled(appState.isBusy)
                 .accessibilityIdentifier("createVaultAnyway")
         }
@@ -212,6 +217,7 @@ private struct ICloudUnavailable: View {
 /// Recover the vault in iCloud with its recovery code.
 private struct ICloudRecoverForm: View {
     @Environment(AppState.self) private var appState
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var code = ""
 
     var body: some View {
@@ -219,7 +225,7 @@ private struct ICloudRecoverForm: View {
             Text("Enter the recovery code you saved when you created the vault.")
                 .font(.callout)
                 .multilineTextAlignment(.center)
-            TextField("XXXXX-XXXXX-XXXXX-XXXXX-XXXXXX", text: $code)
+            TextField(typeSize.recoveryCodePlaceholder, text: $code)
                 .textFieldStyle(.roundedBorder)
                 .font(.body.monospaced())
                 .autocorrectionDisabled()
@@ -251,6 +257,7 @@ private struct ICloudRecoverForm: View {
 /// has that vault's, or with the backup's recovery code.
 private struct RestoreBackupForm: View {
     @Environment(AppState.self) private var appState
+    @Environment(\.dynamicTypeSize) private var typeSize
     let candidate: AppState.BackupCandidate
     @State private var code = ""
 
@@ -280,7 +287,7 @@ private struct RestoreBackupForm: View {
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
             }
-            TextField("XXXXX-XXXXX-XXXXX-XXXXX-XXXXXX", text: $code)
+            TextField(typeSize.recoveryCodePlaceholder, text: $code)
                 .textFieldStyle(.roundedBorder)
                 .font(.body.monospaced())
                 .autocorrectionDisabled()
@@ -321,8 +328,7 @@ private struct UnlockActions: View {
         VStack(spacing: BregaTheme.Spacing.md) {
             if showRecover {
                 RecoverForm(intro: "Enter your recovery code.")
-                Button("Back") { showRecover = false }
-                    .font(.callout)
+                SecondaryAction("Back") { showRecover = false }
             } else {
                 let type = appState.biometricType
                 Button {
@@ -342,8 +348,7 @@ private struct UnlockActions: View {
                 .controlSize(.large)
                 .disabled(appState.isBusy)
                 .accessibilityIdentifier("unlock")
-                Button("Use recovery code") { showRecover = true }
-                    .font(.callout)
+                SecondaryAction("Use recovery code") { showRecover = true }
             }
         }
         .task {
@@ -358,6 +363,7 @@ private struct UnlockActions: View {
 /// Recovery code entry.
 struct RecoverForm: View {
     @Environment(AppState.self) private var appState
+    @Environment(\.dynamicTypeSize) private var typeSize
     let intro: String
     @State private var code = ""
 
@@ -366,7 +372,7 @@ struct RecoverForm: View {
             Text(intro)
                 .font(.callout)
                 .multilineTextAlignment(.center)
-            TextField("XXXXX-XXXXX-XXXXX-XXXXX-XXXXXX", text: $code)
+            TextField(typeSize.recoveryCodePlaceholder, text: $code)
                 .textFieldStyle(.roundedBorder)
                 .font(.body.monospaced())
                 .autocorrectionDisabled()
@@ -404,5 +410,41 @@ struct BusyLabel: View {
         } else {
             Text(title).frame(maxWidth: .infinity)
         }
+    }
+}
+
+/// A text button for a secondary action, with the 44 pt minimum hit area on
+/// iPhone (N-08).
+struct SecondaryAction: View {
+    let title: LocalizedStringKey
+    let action: () -> Void
+
+    init(_ title: LocalizedStringKey, action: @escaping () -> Void) {
+        self.title = title
+        self.action = action
+    }
+
+    var body: some View {
+        Button(action: action) {
+            Text(title)
+                .multilineTextAlignment(.center)
+                .frame(minHeight: Self.minimumHeight)
+                .contentShape(Rectangle())
+        }
+        .font(.callout)
+    }
+
+    #if os(iOS)
+    private static let minimumHeight: CGFloat = 44
+    #else
+    private static let minimumHeight: CGFloat = 0
+    #endif
+}
+
+extension DynamicTypeSize {
+    /// A recovery code field's placeholder: the code's shape, or just its
+    /// name at accessibility sizes, where the 30-character shape doesn't fit.
+    var recoveryCodePlaceholder: String {
+        isAccessibilitySize ? "Recovery code" : "XXXXX-XXXXX-XXXXX-XXXXX-XXXXXX"
     }
 }
