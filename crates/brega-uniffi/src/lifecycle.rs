@@ -18,15 +18,14 @@ use zeroize::Zeroizing;
 use crate::BregaError;
 use crate::workspace::Workspace;
 
-/// A newly created vault.
+/// A newly created vault. Its recovery code isn't a field here: take it once
+/// with [`Workspace::take_new_recovery_code`] (spec 002).
 #[derive(uniffi::Record)]
 pub struct BregaVaultCreated {
     /// Open workspace.
     pub workspace: Arc<Workspace>,
     /// The 32-byte Vault Key, to store in the Keychain.
     pub vault_key: Vec<u8>,
-    /// Recovery code to show the user once (`XXXXX-XXXXX-XXXXX-XXXXX-XXXXXX`).
-    pub recovery_code: String,
 }
 
 /// A vault opened with its recovery code on a new device.
@@ -90,6 +89,15 @@ fn parse_key(vault_key: Vec<u8>) -> Result<VaultKey, BregaError> {
     Ok(VaultKey::from_secret(SecretBytes::new(bytes)))
 }
 
+/// Move a new recovery code out of its erasing owner for a direct return to
+/// Swift, without a copy. `UniFFI` lowers a returned `String` by moving its
+/// allocation into the buffer Swift reads; a clone, or a field in a record
+/// (which `UniFFI` copies, then drops unwiped), would leave a copy nothing
+/// wipes (spec 002, research R1, R4).
+pub fn hand_over(shown: &mut Zeroizing<String>) -> String {
+    std::mem::take(&mut **shown)
+}
+
 fn parse_code(recovery_code: String) -> Result<RecoveryCode, BregaError> {
     let recovery_code = Zeroizing::new(recovery_code);
     RecoveryCode::parse(&recovery_code).map_err(|_| BregaError::InvalidInput {
@@ -126,7 +134,8 @@ pub fn vault_info(path: String) -> Result<BregaVaultInfo, BregaError> {
 }
 
 /// Create a new vault package at `path` with a fresh Vault Key and
-/// recovery code. Fails if `path` exists.
+/// recovery code. Fails if `path` exists. The new workspace holds the code
+/// until [`Workspace::take_new_recovery_code`] takes it.
 ///
 /// # Errors
 /// [`BregaError::StorageError`] on I/O or database failures.
@@ -137,10 +146,12 @@ pub fn create_vault(
     device_label: Option<String>,
 ) -> Result<BregaVaultCreated, BregaError> {
     let (v, code) = vault::create(&PathBuf::from(&path), device_label.as_deref())?;
+    let vault_key = key_bytes(&v);
+    let workspace = workspace(v, path);
+    workspace.hold_new_recovery_code(code.to_display());
     Ok(BregaVaultCreated {
-        vault_key: key_bytes(&v),
-        recovery_code: code.to_display().to_string(),
-        workspace: workspace(v, path),
+        workspace,
+        vault_key,
     })
 }
 
@@ -309,6 +320,16 @@ impl Workspace {
         self.with_open_vault(|v| Ok(core_vault::vault_tag(v.header().vault_id).to_vec()))
     }
 
+    /// The recovery code of a vault this workspace just created, once; `None`
+    /// afterwards and for any other workspace. Returned directly, not in a
+    /// record, so it isn't copied on the way out (spec 002). Only
+    /// `BregaSwift`'s `createVault` calls it.
+    pub fn take_new_recovery_code(&self) -> Option<String> {
+        // A poisoned lock fails closed: the wrapper then reports the error.
+        let mut held = self.new_recovery_code.lock().ok()?.take()?;
+        Some(hand_over(&mut held))
+    }
+
     /// Replace the recovery code. The old code stops working; show the new
     /// one to the user once.
     ///
@@ -321,6 +342,6 @@ impl Workspace {
             .as_mut()
             .ok_or(BregaError::Locked)?
             .set_recovery_code()?;
-        Ok(code.to_display().to_string())
+        Ok(hand_over(&mut code.to_display()))
     }
 }

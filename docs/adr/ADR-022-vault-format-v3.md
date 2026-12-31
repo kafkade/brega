@@ -83,6 +83,27 @@ keeps offline guessing against a stolen header infeasible while halving the
 characters a user types compared with the previous 256-bit design. Resetting the
 code replaces the slot; the old code stops working.
 
+**In memory** (added 2026-12-31,
+[spec 002](../../specs/002-recovery-code-zeroize/spec.md)). brega shows the code
+once and never stores it. The Rust core wipes every copy it holds: a typed code
+is wrapped in a zeroizing owner as soon as it arrives, the parser, decoder and
+display form are pre-sized so they never reallocate, the encoder's bit buffer is
+wiped, and a new code leaves Rust only as a direct return, moved rather than
+copied (on create, through a one-time `take_new_recovery_code`). Some copies
+can't be wiped:
+
+- the buffer UniFFI hands to Swift, which it frees without wiping;
+- Swift's own strings: the bytes Swift copies into an argument, the app's
+  state, `Text` and text fields, and the accessibility value; Swift can't wipe
+  a `String` reliably, so the app holds the code only while it's shown and
+  releases it on confirmation or lock;
+- register and stack copies the compiler makes;
+- anything the owner copies, screenshots or writes down.
+
+The app never writes the code to files, preferences or logs. ADR-025 replaces
+this code with the shared 30-character one; the same rules apply to it (spec
+002, D1).
+
 ### 4. iCloud Keychain key model (app, Model A)
 
 The app stores VK twice:

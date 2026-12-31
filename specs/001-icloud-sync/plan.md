@@ -70,7 +70,7 @@ private iCloud, and let a fresh device recover it with the recovery code.
 | Invariant 5: timestamps | Pass | No new timestamp columns. |
 | Invariant 6: same-field convergence | Pass | Unchanged merge; D3 adds convergence tests. |
 | Invariant 7: methodology-neutral | Pass | Not affected. |
-| Conventions: errors and secrets | Pass | New errors carry no key material. Recovery code bytes are zeroized after sealing. |
+| Conventions: errors and secrets | Pass | New errors carry no key material. Recovery code bytes are zeroized after sealing; [spec 002](../002-recovery-code-zeroize/spec.md) delivered this, and [ADR-022 §3](../../docs/adr/ADR-022-vault-format-v3.md#3-recovery-code) "In memory" lists what can't be wiped. |
 | Conventions: UniFFI | Pass | New fields use `#[uniffi(default)]`; every new `Workspace` method gets a `BregaWorkspace` wrapper. |
 | Releasing / format versions | Pass | New persisted format with its own versions (ADR-024). `FORMAT_VERSION`, `WIRE_VERSION`, and `ENVELOPE_V1` are unchanged. |
 | CI and branch protection | Pass | No job renames. The required `CI` check is unaffected, so github-infra needs no change. |

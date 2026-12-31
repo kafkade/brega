@@ -170,6 +170,41 @@ final class UnlockFlowTests: XCTestCase {
         XCTAssertEqual(other.phase, .unlocked)
     }
 
+    /// Spec 002 (FR-005, FR-006, SC-003): the app holds a code only while it
+    /// is shown and never writes it down. A fresh code after an unconfirmed
+    /// one is covered by `testQuittingBeforeConfirmingIssuesANewCode` and
+    /// `testRecoveringWhileACodeIsUnconfirmedIssuesANewOne`.
+    func testTheCodeIsReleasedAndNeverWrittenDown() async throws {
+        let state = makeState()
+        let first = try await createAndConfirm(state)
+        XCTAssertNil(state.pendingRecoveryCode, "released once confirmed")
+
+        await state.resetRecoveryCode()
+        let second = try XCTUnwrap(state.pendingRecoveryCode)
+        state.lock()
+        XCTAssertNil(state.pendingRecoveryCode, "released when the vault locks")
+
+        let needles = [first, second].flatMap { [$0, $0.replacingOccurrences(of: "-", with: "")] }
+            .map { Data($0.utf8) }
+        func holdsACode(_ data: Data) -> Bool {
+            needles.contains { data.range(of: $0) != nil }
+        }
+
+        var searched = 0
+        let files = FileManager.default.enumerator(at: dir, includingPropertiesForKeys: [.isRegularFileKey])
+        while let url = files?.nextObject() as? URL {
+            guard try url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else { continue }
+            searched += 1
+            XCTAssertFalse(holdsACode(try Data(contentsOf: url)), "\(url.lastPathComponent) holds a code")
+        }
+        XCTAssertGreaterThan(searched, 0, "the vault's files were searched")
+
+        for (key, value) in defaults.dictionaryRepresentation() {
+            let bytes = (value as? Data) ?? Data(String(describing: value).utf8)
+            XCTAssertFalse(holdsACode(bytes), "the preference \(key) holds a code")
+        }
+    }
+
     func testLockReturnsToTheLockScreenWithoutAutoPrompt() async throws {
         let state = makeState()
         _ = try await createAndConfirm(state)

@@ -27,6 +27,7 @@ use brega_sync::pairing;
 use brega_sync::transport::OnboardingBlob;
 use brega_sync::wire;
 use time::format_description::well_known::Rfc3339;
+use zeroize::Zeroizing;
 
 use crate::convert::{parse_optional_uuid, parse_uuid};
 use crate::error::BregaError;
@@ -141,6 +142,9 @@ pub struct Workspace {
     /// The device's UTC offset in seconds, set by the app; the local day
     /// for focus habit credit.
     utc_offset_s: AtomicI32,
+    /// The recovery code of a vault this workspace just created, until
+    /// `take_new_recovery_code` takes it; wiped when dropped (spec 002).
+    pub(crate) new_recovery_code: Mutex<Option<Zeroizing<String>>>,
 }
 
 impl core::fmt::Debug for Workspace {
@@ -165,6 +169,14 @@ impl Workspace {
             vault: Mutex::new(Some(vault)),
             path,
             utc_offset_s: AtomicI32::new(0),
+            new_recovery_code: Mutex::new(None),
+        }
+    }
+
+    /// Keep a new vault's recovery code until the app takes it.
+    pub(crate) fn hold_new_recovery_code(&self, code: Zeroizing<String>) {
+        if let Ok(mut held) = self.new_recovery_code.lock() {
+            *held = Some(code);
         }
     }
 
