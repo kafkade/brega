@@ -12,7 +12,9 @@ use std::sync::Arc;
 
 use brega_core::vault::{self as core_vault, RecoveryCode, VaultKey};
 use brega_crypto::SecretBytes;
+use brega_storage::library;
 use brega_storage::vault::{self, Unlock};
+use kafkade_crypt::DatabaseKey;
 use zeroize::Zeroizing;
 
 use crate::BregaError;
@@ -46,7 +48,7 @@ pub struct BregaSealedHeaders {
     pub key: Vec<u8>,
 }
 
-fn workspace(v: brega_storage::OpenVault, path: String) -> Arc<Workspace> {
+pub fn workspace(v: brega_storage::OpenVault, path: String) -> Arc<Workspace> {
     Workspace::from_vault(v, path)
 }
 
@@ -77,7 +79,7 @@ fn map_sealed_err(e: brega_core::Error) -> BregaError {
     }
 }
 
-fn parse_key(vault_key: Vec<u8>) -> Result<VaultKey, BregaError> {
+pub fn parse_key(vault_key: Vec<u8>) -> Result<VaultKey, BregaError> {
     let vault_key = Zeroizing::new(vault_key);
     let bytes: [u8; 32] =
         vault_key
@@ -98,7 +100,7 @@ pub fn hand_over(shown: &mut Zeroizing<String>) -> String {
     std::mem::take(&mut **shown)
 }
 
-fn parse_code(recovery_code: String) -> Result<RecoveryCode, BregaError> {
+pub fn parse_code(recovery_code: String) -> Result<RecoveryCode, BregaError> {
     let recovery_code = Zeroizing::new(recovery_code);
     RecoveryCode::parse(&recovery_code).map_err(|_| BregaError::InvalidInput {
         message: "recovery code must be 26 characters (letters and digits)".into(),
@@ -253,6 +255,195 @@ pub fn join_vault_with_code(
     Ok(BregaVaultRecovered {
         vault_key: key_bytes(&v),
         workspace: workspace(v, path),
+    })
+}
+
+// ── This device's library (spec 003, contracts/ffi-library.md) ──────────
+
+/// A newly created library. Take its recovery code once with
+/// [`Workspace::take_new_recovery_code`] (spec 002).
+#[derive(uniffi::Record)]
+pub struct BregaLibraryCreated {
+    /// Open workspace.
+    pub workspace: Arc<Workspace>,
+    /// The 32-byte Vault Key, for the synced iCloud Keychain item that lets
+    /// another device join (until Phase 3). Never this device's library key.
+    pub vault_key: Vec<u8>,
+}
+
+/// What a library's folder holds, read without a key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum BregaLibraryStatus {
+    /// None of a library's files or leftovers.
+    Absent,
+    /// At least one of the library's files.
+    Present,
+    /// Only what an interrupted creation left.
+    LeftoversOnly,
+    /// An earlier test build's vault is at the old location.
+    EarlierBuild,
+}
+
+fn map_library_err(e: brega_storage::Error) -> BregaError {
+    match e {
+        brega_storage::Error::NotFound => BregaError::VaultNotFound,
+        other => other.into(),
+    }
+}
+
+/// A library key from Swift, wrapped at once; the bytes are wiped.
+pub fn parse_library_key(key: Vec<u8>) -> Result<DatabaseKey, BregaError> {
+    let key = Zeroizing::new(key);
+    let bytes: &[u8; 32] = key
+        .as_slice()
+        .try_into()
+        .map_err(|_| BregaError::InvalidInput {
+            message: "library key must be 32 bytes".into(),
+        })?;
+    Ok(DatabaseKey::from_bytes(bytes))
+}
+
+/// A new random 16-byte library id.
+///
+/// # Errors
+/// [`BregaError::InvalidState`] if the random source fails.
+#[uniffi::export]
+pub fn new_library_id() -> Result<Vec<u8>, BregaError> {
+    Ok(library::new_library_id()?.as_bytes().to_vec())
+}
+
+/// A new random 32-byte library key, returned directly for the Keychain and
+/// never kept by Rust (spec 002's rule for secrets leaving Rust).
+///
+/// # Errors
+/// [`BregaError::InvalidState`] if the random source fails.
+#[uniffi::export]
+pub fn new_library_key() -> Result<Vec<u8>, BregaError> {
+    Ok(library::new_key()?.expose().to_vec())
+}
+
+/// What `folder` holds, without a key; an earlier build's vault at
+/// `old_package` comes first.
+///
+/// # Errors
+/// [`BregaError::Refused`] if the folder can't be read.
+#[allow(clippy::needless_pass_by_value)]
+#[uniffi::export]
+pub fn library_status(
+    folder: String,
+    old_package: Option<String>,
+) -> Result<BregaLibraryStatus, BregaError> {
+    let old = old_package.map(PathBuf::from);
+    Ok(
+        match library::status(&PathBuf::from(folder), old.as_deref())? {
+            library::Status::None => BregaLibraryStatus::Absent,
+            library::Status::Present => BregaLibraryStatus::Present,
+            library::Status::LeftoversOnly => BregaLibraryStatus::LeftoversOnly,
+            library::Status::EarlierBuild => BregaLibraryStatus::EarlierBuild,
+        },
+    )
+}
+
+/// Create a library in `folder` with `key`, which the app has already saved
+/// in the Keychain. The workspace holds the new recovery code until
+/// [`Workspace::take_new_recovery_code`] takes it.
+///
+/// # Errors
+/// [`BregaError::Refused`] if a library is already there, the folder can't
+/// be written, or it is busy; [`BregaError::InvalidInput`] for a key that
+/// isn't 32 bytes.
+#[allow(clippy::needless_pass_by_value)]
+#[uniffi::export]
+pub fn create_library(
+    folder: String,
+    key: Vec<u8>,
+    device_label: Option<String>,
+) -> Result<BregaLibraryCreated, BregaError> {
+    let key = parse_library_key(key)?;
+    let (v, code) = library::create(&PathBuf::from(&folder), &key, device_label.as_deref())?;
+    let vault_key = key_bytes(&v);
+    let workspace = workspace(v, folder);
+    workspace.hold_new_recovery_code(code.to_display());
+    Ok(BregaLibraryCreated {
+        workspace,
+        vault_key,
+    })
+}
+
+/// Open the library in `folder` with this device's key. Never creates,
+/// resets or replaces anything.
+///
+/// # Errors
+/// [`BregaError::VaultNotFound`] if no library is there,
+/// [`BregaError::Refused`] with the reason it can't be opened,
+/// [`BregaError::InvalidInput`] for a key that isn't 32 bytes.
+#[allow(clippy::needless_pass_by_value)]
+#[uniffi::export]
+pub fn open_library(folder: String, key: Vec<u8>) -> Result<Arc<Workspace>, BregaError> {
+    let key = parse_library_key(key)?;
+    let v = library::open(&PathBuf::from(&folder), &key).map_err(map_library_err)?;
+    Ok(workspace(v, folder))
+}
+
+/// Join the vault in iCloud as a new library in `folder`, with the synced
+/// Vault Key and this device's new library `key`.
+///
+/// # Errors
+/// [`BregaError::InvalidCredentials`] if the Vault Key doesn't open the
+/// sealed header, [`BregaError::InvalidInput`] for a malformed key,
+/// [`BregaError::Refused`] if a library is already there.
+#[allow(clippy::needless_pass_by_value)]
+#[uniffi::export]
+pub fn join_library_with_key(
+    folder: String,
+    key: Vec<u8>,
+    sealed_header_k: Vec<u8>,
+    vault_key: Vec<u8>,
+    device_label: Option<String>,
+) -> Result<Arc<Workspace>, BregaError> {
+    let key = parse_library_key(key)?;
+    let vk = parse_key(vault_key)?;
+    let header = core_vault::open_header_with_key(&sealed_header_k, &vk).map_err(map_sealed_err)?;
+    let v = library::join(
+        &PathBuf::from(&folder),
+        &key,
+        &header,
+        vk,
+        device_label.as_deref(),
+    )?;
+    Ok(workspace(v, folder))
+}
+
+/// Join the vault in iCloud as a new library in `folder` with the recovery
+/// code, returning the Vault Key for the synced Keychain item.
+///
+/// # Errors
+/// [`BregaError::InvalidCredentials`] for a wrong code or a damaged header,
+/// otherwise as [`join_library_with_key`].
+#[allow(clippy::needless_pass_by_value)]
+#[uniffi::export]
+pub fn join_library_with_code(
+    folder: String,
+    key: Vec<u8>,
+    sealed_header_r: Vec<u8>,
+    recovery_code: String,
+    device_label: Option<String>,
+) -> Result<BregaVaultRecovered, BregaError> {
+    let key = parse_library_key(key)?;
+    let code = parse_code(recovery_code)?;
+    let header =
+        core_vault::open_header_with_code(&sealed_header_r, &code).map_err(map_sealed_err)?;
+    let vk = code.unwrap(&header).map_err(map_sealed_err)?;
+    let v = library::join(
+        &PathBuf::from(&folder),
+        &key,
+        &header,
+        vk,
+        device_label.as_deref(),
+    )?;
+    Ok(BregaVaultRecovered {
+        vault_key: key_bytes(&v),
+        workspace: workspace(v, folder),
     })
 }
 

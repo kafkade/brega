@@ -52,6 +52,52 @@ pub enum BregaError {
         /// Human-readable explanation.
         message: String,
     },
+
+    /// The library wasn't opened or created, for `reason`; every file and
+    /// key was left as it was (spec 003).
+    #[error("the library can't be opened: {reason:?}")]
+    Refused {
+        /// Why.
+        reason: BregaRefusal,
+    },
+}
+
+/// Why a library wasn't opened or created (contracts/ffi-library.md). None
+/// carries a key, a code or content.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum BregaRefusal {
+    /// This device's key doesn't open the library.
+    WrongKey,
+    /// The library is damaged, or isn't brega's.
+    Damaged,
+    /// The key doesn't fit, or the library is damaged.
+    WrongKeyOrDamaged,
+    /// The files aren't an encrypted brega library.
+    NotEncrypted,
+    /// A newer version of brega made the library.
+    NewerVersion,
+    /// An earlier test build's vault is at the old location.
+    EarlierBuild,
+    /// Another process is using the library.
+    Busy,
+    /// The library's folder can't be written.
+    CantWrite,
+}
+
+impl From<brega_storage::library::Refusal> for BregaRefusal {
+    fn from(r: brega_storage::library::Refusal) -> Self {
+        use brega_storage::library::Refusal;
+        match r {
+            Refusal::WrongKey => Self::WrongKey,
+            Refusal::Damaged => Self::Damaged,
+            Refusal::WrongKeyOrDamaged => Self::WrongKeyOrDamaged,
+            Refusal::NotEncrypted => Self::NotEncrypted,
+            Refusal::NewerVersion => Self::NewerVersion,
+            Refusal::EarlierBuild => Self::EarlierBuild,
+            Refusal::Busy => Self::Busy,
+            Refusal::CantWrite => Self::CantWrite,
+        }
+    }
 }
 
 impl From<brega_storage::Error> for BregaError {
@@ -64,6 +110,9 @@ impl From<brega_storage::Error> for BregaError {
             },
             brega_storage::Error::InvalidState(msg) => Self::InvalidState {
                 message: msg.into(),
+            },
+            brega_storage::Error::Refused(reason) => Self::Refused {
+                reason: reason.into(),
             },
             brega_storage::Error::MigrationChecksumMismatch { version } => Self::StorageError {
                 message: format!("migration {version} checksum mismatch"),

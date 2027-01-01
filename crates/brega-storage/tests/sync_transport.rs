@@ -19,10 +19,13 @@ use brega_core::domain::urgency::UrgencyConfig;
 use brega_core::event::{EntityKind, SignedEvent};
 use brega_core::vault::VaultKey;
 use brega_storage::Error;
-use brega_storage::backup::{self, RestoreMode};
+use brega_storage::backup;
+use brega_storage::library;
 use brega_storage::repo::task_repo;
 use brega_storage::sync::{self, transport};
-use brega_storage::vault::{self, OpenVault, Unlock};
+use brega_storage::vault::{OpenVault, Unlock};
+use kafkade_crypt::DatabaseKey;
+use sha2::{Digest as _, Sha256};
 use uuid::Uuid;
 
 /// The transport: blobs in first-push order; pushing a known id is a no-op.
@@ -60,10 +63,26 @@ fn key_of(v: &OpenVault) -> VaultKey {
     VaultKey::from_secret(v.vault_key().as_secret().clone_secret())
 }
 
+// Every device is a library (spec 003), as in the app.
+fn folder(dir: &Path, name: &str) -> std::path::PathBuf {
+    dir.join("libraries").join(name)
+}
+
+/// A fixed key per device name, so a test can reopen a device's library.
+fn key_for(name: &str) -> DatabaseKey {
+    DatabaseKey::from_bytes(&Sha256::digest(name.as_bytes()).into())
+}
+
+fn create_device(
+    dir: &Path,
+    name: &str,
+    label: Option<&str>,
+) -> Result<(OpenVault, brega_core::vault::RecoveryCode), Error> {
+    library::create(&folder(dir, name), &key_for(name), label)
+}
+
 fn first_device(dir: &Path) -> OpenVault {
-    vault::create(&dir.join("a.bregavault"), Some("a"))
-        .expect("create")
-        .0
+    create_device(dir, "a", Some("a")).expect("create").0
 }
 
 /// A second device: `from`'s backup restored as a clone.
@@ -72,16 +91,13 @@ fn clone_of(from: &OpenVault, dir: &Path, name: &str) -> OpenVault {
     // As the app does: collect before backing up, so the journal matches.
     sync::collect_local_changes(from).expect("collect");
     backup::create(from, &bak).expect("backup");
-    let target = dir.join(format!("{name}.bregavault"));
-    backup::restore_with(
+    backup::restore_into_library(
         &bak,
-        &target,
+        &folder(dir, name),
+        &key_for(name),
         Unlock::Key(key_of(from)),
-        RestoreMode::Clone,
-        false,
     )
-    .expect("restore");
-    vault::open_with(&target, Unlock::Key(key_of(from))).expect("open clone")
+    .expect("restore")
 }
 
 fn pull_all(v: &OpenVault, feed: &Feed) -> sync::IngestSummary {
@@ -380,9 +396,7 @@ fn a_blob_that_does_not_verify_stops_the_page() {
     let dir = tempfile::tempdir().expect("tmp");
     let a = first_device(dir.path());
     let b = clone_of(&a, dir.path(), "b");
-    let other = vault::create(&dir.path().join("other.bregavault"), None)
-        .expect("other")
-        .0;
+    let other = create_device(dir.path(), "other", None).expect("other").0;
     add_task(&a, "real");
     let good = transport::outbound(&a, true, 8).unwrap().blobs[0]
         .data
@@ -652,8 +666,9 @@ fn joined_from(from: &OpenVault, dir: &Path, name: &str) -> OpenVault {
     let sealed =
         brega_core::vault::seal_header_with_key(from.header(), from.vault_key()).expect("seal");
     let header = brega_core::vault::open_header_with_key(&sealed, &key_of(from)).expect("open");
-    vault::join(
-        &dir.join(format!("{name}.bregavault")),
+    library::join(
+        &folder(dir, name),
+        &key_for(name),
         &header,
         key_of(from),
         Some(name),
@@ -694,21 +709,22 @@ fn a_joined_device_pushes_nothing_until_it_has_pulled_then_converges() {
     assert!(task(&a, early).is_some());
     // Reopening the joined vault with the same key works.
     drop(b);
-    vault::open_with(&dir.path().join("b.bregavault"), Unlock::Key(key_of(&a))).expect("reopen");
+    library::open(&folder(dir.path(), "b"), &key_for("b")).expect("reopen");
 }
 
 #[test]
 fn a_join_onto_an_existing_path_is_refused() {
     let dir = tempfile::tempdir().expect("tmp");
     let a = first_device(dir.path());
-    let err = vault::join(
-        &dir.path().join("a.bregavault"),
+    let err = library::join(
+        &folder(dir.path(), "a"),
+        &key_for("a"),
         a.header(),
         key_of(&a),
         None,
     )
     .unwrap_err();
-    assert!(matches!(err, Error::Io(_)), "{err:?}");
+    assert!(matches!(err, Error::Refused(_)), "{err:?}");
     assert_eq!(
         titles(&a),
         Vec::<String>::new(),
@@ -781,8 +797,7 @@ fn a_reset_offers_each_event_once() {
 #[test]
 fn a_reset_recovery_code_is_adopted_by_the_other_device() {
     let dir = tempfile::tempdir().expect("tmp");
-    let (mut a, old_code) =
-        vault::create(&dir.path().join("a.bregavault"), Some("a")).expect("create");
+    let (mut a, old_code) = create_device(dir.path(), "a", Some("a")).expect("create");
     let mut b = joined_from(&a, dir.path(), "b");
 
     let new_code = a.set_recovery_code().expect("reset");
@@ -805,19 +820,19 @@ fn a_reset_recovery_code_is_adopted_by_the_other_device() {
     );
     // It survives reopening.
     drop(b);
-    let reopened = vault::open_with(
-        &dir.path().join("b.bregavault"),
-        Unlock::Recovery(&new_code),
-    )
-    .expect("open with the new code");
+    let reopened = library::open(&folder(dir.path(), "b"), &key_for("b")).expect("reopen");
     assert_eq!(reopened.header().vault_id, a.header().vault_id);
+    assert!(
+        new_code.unwrap(reopened.header()).is_ok(),
+        "the adopted slot is kept in the library"
+    );
 }
 
 #[test]
 fn a_header_from_another_vault_is_not_adopted() {
     let dir = tempfile::tempdir().expect("tmp");
     let mut a = first_device(dir.path());
-    let (other, _) = vault::create(&dir.path().join("other.bregavault"), None).expect("create");
+    let (other, _) = create_device(dir.path(), "other", None).expect("create");
     let before = a.header().to_bytes();
     assert!(matches!(
         a.adopt_recovery_slot(other.header()),

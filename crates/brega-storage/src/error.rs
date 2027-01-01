@@ -75,4 +75,14 @@ pub enum Error {
     /// everything after it) can't be sent.
     #[error("a change is too large to sync")]
     SyncChangeTooLarge,
+
+    /// The library can't be opened or created, for the reason given; every
+    /// file and key was left as it was (spec 003).
+    #[error("the library can't be opened: {0}")]
+    Refused(crate::library::Refusal),
+
+    /// The shared store's migration runner refused or failed. Its message
+    /// names the step, never the library's content.
+    #[error("migration: {0}")]
+    Store(#[from] kafkade_store::StoreError),
 }

@@ -205,9 +205,15 @@ pub struct RestoreOutcome {
 pub fn create(vault: &OpenVault, out_path: &Path) -> Result<BackupInfo, Error> {
     let _span = tracing::info_span!("backup::create", out = %out_path.display()).entered();
 
-    // 1. Consistent plaintext snapshot via VACUUM INTO (removed on drop).
+    // 1. Consistent snapshot via VACUUM INTO (removed on drop). A library's
+    // is exported under the v3 database key instead, so the archive is the
+    // same as a v3 vault's and today's restore reads it (spec 003, R10).
     let snap = TempFile::adjacent_to(out_path, "snapshot");
-    vacuum_into(vault.connection(), &snap.path)?;
+    if vault.is_library() {
+        export_v3_keyed(vault, &snap.path)?;
+    } else {
+        vacuum_into(vault.connection(), &snap.path)?;
+    }
     let snapshot = std::fs::read(&snap.path)?;
 
     // 2. Integrity hash + 3. high-water mark.
@@ -359,6 +365,15 @@ pub fn restore_with(
     restore_inner(backup_path, target_path, unlock, None, mode, force)
 }
 
+/// An authenticated archive: its manifest, the vault header and key it
+/// unlocked, and the snapshot it holds.
+struct Archive {
+    manifest: BackupManifest,
+    header: VaultHeader,
+    vk: VaultKey,
+    snapshot: zeroize::Zeroizing<Vec<u8>>,
+}
+
 fn restore_inner(
     backup_path: &Path,
     target_path: &Path,
@@ -368,51 +383,14 @@ fn restore_inner(
     force: bool,
 ) -> Result<RestoreOutcome, Error> {
     let _span = tracing::info_span!("backup::restore", src = %backup_path.display()).entered();
-
-    let raw = std::fs::read(backup_path)?;
-    let (manifest_bytes, body) = unframe(&raw)?;
-    let manifest: BackupManifest =
-        serde_json::from_slice(manifest_bytes).map_err(|_| Error::InvalidVaultOrCredentials)?;
-
-    // Structural checks on the (still-unauthenticated) manifest.
-    if manifest.format_tag != FORMAT_TAG || manifest.format_version != BACKUP_FORMAT_VERSION {
-        return Err(Error::InvalidVaultOrCredentials);
-    }
+    let Archive {
+        manifest,
+        header,
+        vk,
+        snapshot,
+    } = open_archive(backup_path, unlock, expected_account_id)?;
     let manifest_account = as_array::<16>(&manifest.account_id)?;
     let manifest_vault = as_array::<16>(&manifest.vault_id)?;
-    let salt = as_array::<32>(&manifest.salt)?;
-    let nonce = AeadNonce::from_bytes(as_array::<12>(&manifest.nonce)?);
-    let claimed_hash = as_array::<32>(&manifest.snapshot_hash)?;
-
-    // Cross-account: the Secret Key's account must match the archive's.
-    if expected_account_id.is_some_and(|a| a != manifest_account) {
-        return Err(Error::InvalidVaultOrCredentials);
-    }
-
-    // Recover VK from the embedded header. A wrong secret fails here,
-    // identically for every kind.
-    let header = VaultHeader::from_bytes(&manifest.vault_header)
-        .map_err(|_| Error::InvalidVaultOrCredentials)?;
-    // Defense-in-depth: the embedded header must agree with the manifest's
-    // top-level authenticated A/V (which remain the authoritative binding the
-    // cross-vault/cross-account guards read).
-    if *header.account_id.as_bytes() != manifest_account
-        || *header.vault_id.as_bytes() != manifest_vault
-    {
-        return Err(Error::InvalidVaultOrCredentials);
-    }
-    let vk = unlock.vault_key(&header)?;
-
-    // Re-derive BK and open the body (manifest is the AAD → any tamper or
-    // truncation fails here).
-    let bk = derive_backup_key(vk.as_secret().expose_secret(), &salt)?;
-    let snapshot = aead::open(&bk, &nonce, manifest_bytes, body)
-        .map_err(|_| Error::InvalidVaultOrCredentials)?;
-
-    // Integrity: the plaintext must hash to the authenticated value.
-    if sha256(&snapshot) != claimed_hash {
-        return Err(Error::EventLogIntegrity);
-    }
 
     // Guard an in-place restore over an existing vault.
     let existing = read_target_identity(target_path, &vk)?;
@@ -493,6 +471,218 @@ fn restore_inner(
             })
         }
     }
+}
+
+/// Read, authenticate and decrypt the archive at `backup_path` with
+/// `unlock`, refusing a cross-account archive when `expected_account_id`
+/// is given.
+fn open_archive(
+    backup_path: &Path,
+    unlock: Unlock<'_>,
+    expected_account_id: Option<[u8; 16]>,
+) -> Result<Archive, Error> {
+    let raw = std::fs::read(backup_path)?;
+    let (manifest_bytes, body) = unframe(&raw)?;
+    let manifest: BackupManifest =
+        serde_json::from_slice(manifest_bytes).map_err(|_| Error::InvalidVaultOrCredentials)?;
+
+    // Structural checks on the (still-unauthenticated) manifest.
+    if manifest.format_tag != FORMAT_TAG || manifest.format_version != BACKUP_FORMAT_VERSION {
+        return Err(Error::InvalidVaultOrCredentials);
+    }
+    let manifest_account = as_array::<16>(&manifest.account_id)?;
+    let manifest_vault = as_array::<16>(&manifest.vault_id)?;
+    let salt = as_array::<32>(&manifest.salt)?;
+    let nonce = AeadNonce::from_bytes(as_array::<12>(&manifest.nonce)?);
+    let claimed_hash = as_array::<32>(&manifest.snapshot_hash)?;
+
+    // Cross-account: the Secret Key's account must match the archive's.
+    if expected_account_id.is_some_and(|a| a != manifest_account) {
+        return Err(Error::InvalidVaultOrCredentials);
+    }
+
+    // Recover VK from the embedded header. A wrong secret fails here,
+    // identically for every kind.
+    let header = VaultHeader::from_bytes(&manifest.vault_header)
+        .map_err(|_| Error::InvalidVaultOrCredentials)?;
+    // Defense-in-depth: the embedded header must agree with the manifest's
+    // top-level authenticated A/V (which remain the authoritative binding the
+    // cross-vault/cross-account guards read).
+    if *header.account_id.as_bytes() != manifest_account
+        || *header.vault_id.as_bytes() != manifest_vault
+    {
+        return Err(Error::InvalidVaultOrCredentials);
+    }
+    let vk = unlock.vault_key(&header)?;
+
+    // Re-derive BK and open the body (manifest is the AAD → any tamper or
+    // truncation fails here).
+    let bk = derive_backup_key(vk.as_secret().expose_secret(), &salt)?;
+    let snapshot = aead::open(&bk, &nonce, manifest_bytes, body)
+        .map_err(|_| Error::InvalidVaultOrCredentials)?;
+
+    // Integrity: the plaintext must hash to the authenticated value.
+    if sha256(&snapshot) != claimed_hash {
+        return Err(Error::EventLogIntegrity);
+    }
+    Ok(Archive {
+        manifest,
+        header,
+        vk,
+        snapshot,
+    })
+}
+
+/// Restore the backup at `backup_path` into a new library in `folder` with
+/// `key`, which the caller has already saved (spec 003, research R10).
+///
+/// The archive is read and authenticated as [`restore_with`] does. Its
+/// snapshot is migrated, then copied into a new library holding the backup's
+/// vault key and header, in one transaction. The restore is a clone
+/// (ADR-018 §3B): the library gets a fresh device identity and reconciles
+/// with the feed before it pushes. Nothing is created unless the archive
+/// opens; `folder` must hold none of a library's files.
+///
+/// # Errors
+/// - As [`restore_with`] for the archive and the secret.
+/// - [`Error::Refused`] if a library is already in `folder`, or the backup
+///   comes from a newer brega.
+pub fn restore_into_library(
+    backup_path: &Path,
+    folder: &Path,
+    key: &kafkade_crypt::DatabaseKey,
+    unlock: Unlock<'_>,
+) -> Result<OpenVault, Error> {
+    let _span = tracing::info_span!("backup::restore_into_library").entered();
+    let Archive {
+        header,
+        vk,
+        snapshot,
+        ..
+    } = open_archive(backup_path, unlock, None)?;
+
+    if let Some(parent) = folder.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let staged = TempFile::adjacent_to(folder, "restore");
+    {
+        let mut f = std::fs::File::create(&staged.path)?;
+        std::io::Write::write_all(&mut f, &snapshot)?;
+        f.sync_all()?;
+    }
+    drop(snapshot);
+    prepare_snapshot(&staged.path, &vk, &header.vault_id)?;
+
+    let v = crate::library::create_for_restore(folder, key, &header, clone_key(&vk))?;
+    copy_snapshot(v.connection(), &staged.path, &vk, &header)?;
+    drop(v);
+    drop(staged);
+
+    let mut v = crate::library::open(folder, key)?;
+    v.remint_identity()?;
+    crate::sync::set_pull_cursor(&v, 0)?;
+    crate::sync::clear_binding(&v)?;
+    crate::sync::transport::feed_reset(&v)?;
+    tracing::info!(vault_id = %header.vault_id, "backup restored into a new library");
+    Ok(v)
+}
+
+/// Open a staged v3 snapshot with the vault's database key and migrate it,
+/// refusing one from a newer brega.
+fn prepare_snapshot(path: &Path, vk: &VaultKey, vault_id: &Uuid) -> Result<(), Error> {
+    let mut conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    conn.execute_batch("PRAGMA temp_store = MEMORY;")?;
+    vault::key_connection(&conn, vk, vault_id)?;
+    let version: u32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    let known = crate::migrations::ALL.last().map_or(0, |m| m.version);
+    if version > known {
+        return Err(Error::Refused(crate::library::Refusal::NewerVersion));
+    }
+    crate::migrations::migrate(&mut conn)?;
+    Ok(())
+}
+
+/// Replace every table of the library on `conn` with the staged snapshot's
+/// rows, and write the backup's vault key and header as its interim rows,
+/// in one transaction.
+fn copy_snapshot(
+    conn: &Connection,
+    path: &Path,
+    vk: &VaultKey,
+    header: &VaultHeader,
+) -> Result<(), Error> {
+    attach_v3_keyed(conn, path, vk, &header.vault_id)?;
+    let result = (|| {
+        let tables: Vec<String> = conn
+            .prepare(
+                "SELECT name FROM snapshot.sqlite_master
+                 WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
+            )?
+            .query_map([], |r| r.get(0))?
+            .collect::<Result<_, _>>()?;
+        let tx = conn.unchecked_transaction()?;
+        for table in &tables {
+            if table.contains('"') {
+                return Err(Error::InvalidVaultOrCredentials);
+            }
+            tx.execute(&format!("DELETE FROM main.\"{table}\""), [])?;
+            tx.execute(
+                &format!("INSERT INTO main.\"{table}\" SELECT * FROM snapshot.\"{table}\""),
+                [],
+            )?;
+        }
+        crate::library::interim::write(&tx, vk, header)?;
+        tx.commit()?;
+        Ok(())
+    })();
+    conn.execute("DETACH DATABASE snapshot", [])?;
+    result
+}
+
+/// Attach the file at `path` as `snapshot`, keyed as a v3 vault's database
+/// (`HKDF(VK, vault_id, "brega/v3/sqlcipher")`).
+fn attach_v3_keyed(
+    conn: &Connection,
+    path: &Path,
+    vk: &VaultKey,
+    vault_id: &Uuid,
+) -> Result<(), Error> {
+    use std::fmt::Write as _;
+    let key = brega_core::vault::KeyHierarchy::derive_database_key(vk, vault_id)
+        .map_err(vault::map_core_err)?;
+    // Sized up front: a reallocation would free a copy of the key unzeroed.
+    let mut literal = zeroize::Zeroizing::new(String::with_capacity(72));
+    literal.push_str("x'");
+    for b in key.expose_secret() {
+        let _ = write!(literal, "{b:02x}");
+    }
+    literal.push('\'');
+    let path = path
+        .to_str()
+        .ok_or_else(|| Error::Io(std::io::Error::other("snapshot path is not valid UTF-8")))?;
+    conn.execute(
+        "ATTACH DATABASE ?1 AS snapshot KEY ?2",
+        params![path, literal.as_str()],
+    )?;
+    Ok(())
+}
+
+/// Export a library's database to `dest` (which must not exist) keyed as a
+/// v3 vault's, with its schema version, so the archive matches a v3
+/// vault's byte format and today's restore opens it.
+fn export_v3_keyed(vault: &OpenVault, dest: &Path) -> Result<(), Error> {
+    let conn = vault.connection();
+    // A library's connection can't create files, so ATTACH needs one there.
+    std::fs::File::create_new(dest)?;
+    attach_v3_keyed(conn, dest, vault.vault_key(), &vault.header().vault_id)?;
+    let result = (|| {
+        conn.query_row("SELECT sqlcipher_export('snapshot')", [], |_| Ok(()))?;
+        let version: u32 = conn.query_row("PRAGMA main.user_version", [], |r| r.get(0))?;
+        conn.execute_batch(&format!("PRAGMA snapshot.user_version = {version};"))?;
+        Ok(())
+    })();
+    conn.execute("DETACH DATABASE snapshot", [])?;
+    result
 }
 
 // ── Framing ──────────────────────────────────────────────────────────

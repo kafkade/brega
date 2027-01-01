@@ -40,12 +40,15 @@ pub use account::{
     account_signup_bundle, emergency_kit_text, parse_setup_code,
 };
 pub use backup::{
-    BregaBackupSummary, BregaBackupWritten, backup_summary, restore_backup, restore_backup_with_key,
+    BregaBackupSummary, BregaBackupWritten, backup_summary, restore_backup,
+    restore_backup_with_key, restore_library_backup, restore_library_backup_with_key,
 };
-pub use error::BregaError;
+pub use error::{BregaError, BregaRefusal};
 pub use lifecycle::{
-    BregaSealedHeaders, BregaVaultCreated, BregaVaultInfo, BregaVaultRecovered, create_vault,
-    join_vault_with_code, join_vault_with_key, open_vault_with_key, recover_vault,
+    BregaLibraryCreated, BregaLibraryStatus, BregaSealedHeaders, BregaVaultCreated, BregaVaultInfo,
+    BregaVaultRecovered, create_library, create_vault, join_library_with_code,
+    join_library_with_key, join_vault_with_code, join_vault_with_key, library_status,
+    new_library_id, new_library_key, open_library, open_vault_with_key, recover_vault,
     sealed_header_vault_id, vault_info,
 };
 pub use planning::{
@@ -1097,5 +1100,236 @@ mod tests {
             Err(BregaError::InvalidCredentials)
         ));
         recover_vault(path("b.bregavault"), new_code).expect("the new code opens b");
+    }
+
+    fn library_folder(dir: &tempfile::TempDir, id: &str) -> String {
+        dir.path()
+            .join("libraries")
+            .join(id.repeat(32))
+            .to_string_lossy()
+            .to_string()
+    }
+
+    #[test]
+    fn a_library_gives_its_code_once_and_opens_only_with_its_key() {
+        let dir = tempdir().expect("tempdir");
+        let folder = library_folder(&dir, "a");
+        assert_eq!(new_library_id().expect("id").len(), 16);
+        let key = new_library_key().expect("key");
+        assert_eq!(key.len(), 32);
+        assert_ne!(key, new_library_key().expect("another"), "random");
+        assert_eq!(
+            library_status(folder.clone(), None).expect("status"),
+            BregaLibraryStatus::Absent
+        );
+
+        let created =
+            create_library(folder.clone(), key.clone(), Some("iPhone".into())).expect("create");
+        let code = created
+            .workspace
+            .take_new_recovery_code()
+            .expect("the new code");
+        assert_eq!(code.len(), 30);
+        assert!(created.workspace.take_new_recovery_code().is_none(), "once");
+        assert_eq!(created.vault_key.len(), 32);
+        assert_ne!(
+            created.vault_key, key,
+            "the library key isn't the vault key"
+        );
+        created.workspace.add_task(titled("kept")).expect("task");
+        assert!(matches!(
+            open_library(folder.clone(), key.clone()),
+            Err(BregaError::Refused {
+                reason: BregaRefusal::Busy
+            })
+        ));
+        created.workspace.lock().expect("lock");
+
+        assert_eq!(
+            library_status(folder.clone(), None).expect("status"),
+            BregaLibraryStatus::Present
+        );
+        let opened = open_library(folder.clone(), key.clone()).expect("open");
+        assert_eq!(opened.list_tasks().expect("tasks")[0].title, "kept");
+        assert!(opened.take_new_recovery_code().is_none());
+        opened.lock().expect("lock");
+
+        assert!(matches!(
+            open_library(folder.clone(), new_library_key().expect("other")),
+            Err(BregaError::Refused {
+                reason: BregaRefusal::WrongKey
+            })
+        ));
+        assert!(matches!(
+            open_library(folder.clone(), vec![0; 31]),
+            Err(BregaError::InvalidInput { .. })
+        ));
+        assert!(matches!(
+            open_library(library_folder(&dir, "b"), key.clone()),
+            Err(BregaError::VaultNotFound)
+        ));
+        assert!(matches!(
+            create_library(folder, key, None),
+            Err(BregaError::Refused {
+                reason: BregaRefusal::CantWrite
+            })
+        ));
+    }
+
+    #[test]
+    fn an_earlier_builds_vault_is_reported_and_left_alone() {
+        let dir = tempdir().expect("tempdir");
+        let old = dir
+            .path()
+            .join("brega.bregavault")
+            .to_string_lossy()
+            .to_string();
+        let created = create_vault(old.clone(), None).expect("v3");
+        created.workspace.lock().expect("lock");
+        let before =
+            std::fs::read(dir.path().join("brega.bregavault").join("header")).expect("header");
+        assert_eq!(
+            library_status(library_folder(&dir, "a"), Some(old)).expect("status"),
+            BregaLibraryStatus::EarlierBuild
+        );
+        assert_eq!(
+            std::fs::read(dir.path().join("brega.bregavault").join("header")).expect("header"),
+            before
+        );
+    }
+
+    #[test]
+    fn a_library_seals_its_header_resets_its_code_and_restores_its_backups() {
+        let dir = tempdir().expect("tempdir");
+        let folder = library_folder(&dir, "a");
+        let key = new_library_key().expect("key");
+        let created = create_library(folder, key, None).expect("create");
+        let ws = &created.workspace;
+        let code = ws.take_new_recovery_code().expect("code");
+        ws.add_task(titled("kept")).expect("task");
+        let sealed = ws.seal_icloud_headers(code.clone()).expect("seal");
+        assert_eq!(
+            sealed_header_vault_id(
+                ws.seal_icloud_header_key().expect("seal k"),
+                created.vault_key.clone()
+            )
+            .expect("id"),
+            sealed_header_vault_id(sealed.key, created.vault_key.clone()).expect("id")
+        );
+        assert_eq!(ws.vault_tag().expect("tag").len(), 16);
+
+        let new_code = ws.reset_recovery_code().expect("reset");
+        let backup = dir.path().join("b.bregabak").to_string_lossy().to_string();
+        ws.create_backup(backup.clone()).expect("backup");
+
+        let restored = restore_library_backup(
+            backup.clone(),
+            library_folder(&dir, "b"),
+            new_library_key().expect("key"),
+            new_code,
+        )
+        .expect("restore with the current code");
+        assert_eq!(restored.vault_key, created.vault_key);
+        assert_eq!(restored.workspace.list_tasks().expect("tasks").len(), 1);
+        assert_ne!(
+            restored
+                .workspace
+                .sync_device_info()
+                .expect("device")
+                .device_id,
+            ws.sync_device_info().expect("device").device_id,
+            "a fresh device identity"
+        );
+        assert!(matches!(
+            restore_library_backup(
+                backup.clone(),
+                library_folder(&dir, "c"),
+                new_library_key().expect("key"),
+                code,
+            ),
+            Err(BregaError::InvalidCredentials)
+        ));
+        let by_key = restore_library_backup_with_key(
+            backup,
+            library_folder(&dir, "d"),
+            new_library_key().expect("key"),
+            created.vault_key.clone(),
+        )
+        .expect("restore with the key");
+        assert_eq!(by_key.list_tasks().expect("tasks").len(), 1);
+    }
+
+    #[test]
+    fn libraries_join_from_sealed_headers_and_sync_both_ways() {
+        let dir = tempdir().expect("tempdir");
+        let a = create_library(
+            library_folder(&dir, "a"),
+            new_library_key().expect("key"),
+            Some("iPhone".into()),
+        )
+        .expect("create");
+        let a_code = a.workspace.take_new_recovery_code().expect("code");
+        a.workspace.add_task(titled("from a")).expect("task");
+        let sealed = a
+            .workspace
+            .seal_icloud_headers(a_code.clone())
+            .expect("seal");
+
+        let b = join_library_with_key(
+            library_folder(&dir, "b"),
+            new_library_key().expect("key"),
+            sealed.key.clone(),
+            a.vault_key.clone(),
+            Some("Mac".into()),
+        )
+        .expect("join with key");
+        assert_eq!(b.vault_tag().unwrap(), a.workspace.vault_tag().unwrap());
+        let mut feed = Vec::new();
+        relay(&a.workspace, &b, &mut feed);
+        assert_eq!(b.list_tasks().expect("list")[0].title, "from a");
+        b.add_task(titled("from b")).expect("task");
+        let mut back = Vec::new();
+        relay(&b, &a.workspace, &mut back);
+        assert_eq!(a.workspace.list_tasks().expect("list").len(), 2);
+
+        let c = join_library_with_code(
+            library_folder(&dir, "c"),
+            new_library_key().expect("key"),
+            sealed.recovery,
+            a_code.to_lowercase(),
+            None,
+        )
+        .expect("join with code");
+        assert_eq!(c.vault_key, a.vault_key);
+
+        // A reset code reaches b through header-k, and the new code joins.
+        let new_code = a.workspace.reset_recovery_code().expect("reset");
+        let resealed = a
+            .workspace
+            .seal_icloud_headers(new_code.clone())
+            .expect("reseal");
+        assert!(b.adopt_header(resealed.key).expect("adopt"));
+        assert!(matches!(
+            join_library_with_code(
+                library_folder(&dir, "d"),
+                new_library_key().expect("key"),
+                resealed.recovery.clone(),
+                a_code,
+                None,
+            ),
+            Err(BregaError::InvalidCredentials)
+        ));
+        assert!(
+            !dir.path().join("libraries").join("d".repeat(32)).exists(),
+            "a failed join makes nothing"
+        );
+        join_library_with_code(
+            library_folder(&dir, "e"),
+            new_library_key().expect("key"),
+            resealed.recovery,
+            new_code,
+            None,
+        )
+        .expect("the new code joins");
     }
 }

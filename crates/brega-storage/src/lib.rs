@@ -13,6 +13,7 @@
 pub mod backup;
 pub mod error;
 pub mod event_log;
+pub mod library;
 pub mod migrations;
 pub mod repo;
 pub mod sync;
