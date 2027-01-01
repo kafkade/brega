@@ -22,14 +22,15 @@ final class FocusTests: XCTestCase {
 
     private func makeClient() async throws -> BregaCoreClient {
         let path = dir.appendingPathComponent("f.bregavault").path
-        let created = try await BregaWorkspace.createVault(path: path, deviceLabel: "test")
+        let created = try await createTestLibrary(path: path, deviceLabel: "test")
         return BregaCoreClient(workspace: created.workspace)
     }
 
     /// An unlocked `AppState` whose alerts go to `center`.
     private func makeState(center: RecordingAlertCenter) async throws -> AppState {
         let state = AppState(
-            vaultPath: dir.appendingPathComponent("s.bregavault").path,
+            location: LibraryLocation(path: dir.appendingPathComponent("s.bregavault").path),
+            libraryKeys: .inMemory(),
             keyStore: InMemoryVaultKeyStore(),
             presence: FixedUserPresenceCheck(),
             defaults: UserDefaults(suiteName: "brega-focus-\(UUID().uuidString)") ?? .standard,

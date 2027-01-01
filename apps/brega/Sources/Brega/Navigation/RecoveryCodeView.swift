@@ -14,7 +14,7 @@ struct RecoveryCodeView: View {
                 Label("Save your recovery code", systemImage: "key.fill")
                     .font(.title2.bold())
 
-                Text("This is the only way to open your vault on a new device or if this device loses its key. It is shown once and brega can't recover it for you.")
+                Text("You need it to open your vault on a new device, from iCloud or from a backup. It is shown once and brega can't recover it for you.")
                     .fixedSize(horizontal: false, vertical: true)
 
                 Text(code)
@@ -30,15 +30,6 @@ struct RecoveryCodeView: View {
                 Text("Write it down or store it in your password manager.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
-
-                if let reason = appState.keyNotStoredReason {
-                    Label(
-                        "The vault key couldn't be stored on this device (\(reason)) You'll need this code to open the vault next time.",
-                        systemImage: "exclamationmark.triangle.fill"
-                    )
-                    .foregroundStyle(BregaTheme.Colors.warning)
-                    .font(.callout)
-                }
 
                 Divider()
 

@@ -249,7 +249,7 @@ final class DeviceTimingTests: XCTestCase {
             .appendingPathComponent("brega-timing-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         self.dir = dir
-        let created = try await BregaWorkspace.createVault(
+        let created = try await createTestLibrary(
             path: dir.appendingPathComponent("timing.bregavault").path, deviceLabel: "timing"
         )
         let workspace = created.workspace

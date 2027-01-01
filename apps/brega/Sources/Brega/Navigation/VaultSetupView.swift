@@ -1,7 +1,8 @@
 import SwiftUI
 
-/// Lifecycle screens shown while the vault is not unlocked: welcome (create
-/// or recover), unlock with Face ID / Touch ID, and recover with a code.
+/// Lifecycle screens shown while the library is not unlocked: welcome
+/// (create, open from iCloud, restore), unlock with Face ID / Touch ID, and
+/// the screens for a library that can't be opened (spec 003).
 struct VaultSetupView: View {
     @Environment(AppState.self) private var appState
 
@@ -28,10 +29,14 @@ struct VaultSetupView: View {
                 switch appState.phase {
                 case .welcome:
                     WelcomeActions()
-                case .locked:
+                case .locked, .unlocked:
                     UnlockActions()
-                case .recover, .unlocked:
-                    RecoverForm(intro: "Enter the recovery code you saved when you created the vault.")
+                case .waitingForKey:
+                    WaitingForKeyView()
+                case .refused(let reason):
+                    LibraryRefusalView(reason: reason)
+                case .keysUnavailable:
+                    KeysUnavailableView()
                 }
             }
             .frame(maxWidth: 420)
@@ -67,8 +72,8 @@ struct VaultSetupView: View {
 }
 
 /// First launch: open the vault from iCloud when there is one; otherwise
-/// create a vault, recover one, or restore a backup. Never creates a second
-/// vault silently while iCloud may hold one (spec 001 FR-002).
+/// create a vault or restore a backup. Never creates a second vault silently
+/// while iCloud may hold one (spec 001 FR-002).
 private struct WelcomeActions: View {
     @Environment(AppState.self) private var appState
     @State private var showRecover = false
@@ -85,7 +90,10 @@ private struct WelcomeActions: View {
                 if case .found = appState.iCloudCheck {
                     ICloudRecoverForm()
                 } else {
-                    RecoverForm(intro: "Enter the recovery code of the vault you want to open.")
+                    Text("Your recovery code opens your vault from iCloud or from a backup. Restore a backup, or sign in to the iCloud account your vault syncs with.")
+                        .font(.callout)
+                        .multilineTextAlignment(.center)
+                        .accessibilityIdentifier("recoveryCodeExplained")
                 }
                 SecondaryAction("Back") { showRecover = false }
             } else {
@@ -318,83 +326,35 @@ private struct RestoreBackupForm: View {
     }
 }
 
-/// Vault and key present: unlock with biometrics (prompted automatically
+/// Library and key present: unlock with biometrics (prompted automatically
 /// once per lock screen unless the user locked manually).
 private struct UnlockActions: View {
     @Environment(AppState.self) private var appState
-    @State private var showRecover = false
 
     var body: some View {
-        VStack(spacing: BregaTheme.Spacing.md) {
-            if showRecover {
-                RecoverForm(intro: "Enter your recovery code.")
-                SecondaryAction("Back") { showRecover = false }
+        let type = appState.biometricType
+        Button {
+            Task { await appState.unlock() }
+        } label: {
+            if appState.isBusy {
+                ProgressView().frame(maxWidth: .infinity)
             } else {
-                let type = appState.biometricType
-                Button {
-                    Task { await appState.unlock() }
-                } label: {
-                    if appState.isBusy {
-                        ProgressView().frame(maxWidth: .infinity)
-                    } else {
-                        Label(
-                            type == .none ? "Unlock" : "Unlock with \(type.label)",
-                            systemImage: type.systemImage
-                        )
-                        .frame(maxWidth: .infinity)
-                    }
-                }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.large)
-                .disabled(appState.isBusy)
-                .accessibilityIdentifier("unlock")
-                SecondaryAction("Use recovery code") { showRecover = true }
+                Label(
+                    type == .none ? "Unlock" : "Unlock with \(type.label)",
+                    systemImage: type.systemImage
+                )
+                .frame(maxWidth: .infinity)
             }
         }
+        .buttonStyle(.borderedProminent)
+        .controlSize(.large)
+        .disabled(appState.isBusy)
+        .accessibilityIdentifier("unlock")
         .task {
             guard !appState.didExplicitlyLock, !appState.didAttemptAutoUnlock else { return }
             appState.didAttemptAutoUnlock = true
             try? await Task.sleep(for: .milliseconds(300))
             await appState.unlock()
-        }
-    }
-}
-
-/// Recovery code entry.
-struct RecoverForm: View {
-    @Environment(AppState.self) private var appState
-    @Environment(\.dynamicTypeSize) private var typeSize
-    let intro: String
-    @State private var code = ""
-
-    var body: some View {
-        VStack(spacing: BregaTheme.Spacing.md) {
-            Text(intro)
-                .font(.callout)
-                .multilineTextAlignment(.center)
-            TextField(typeSize.recoveryCodePlaceholder, text: $code)
-                .textFieldStyle(.roundedBorder)
-                .font(.body.monospaced())
-                .autocorrectionDisabled()
-                .platformTextInputAutocapitalizationCharacters()
-                .accessibilityIdentifier("recoveryCodeInput")
-                .onSubmit(submit)
-            Button(action: submit) {
-                BusyLabel(title: "Open vault", busy: appState.isBusy)
-            }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.large)
-            .disabled(RecoveryCodeConfirmation.normalize(code).count != 26 || appState.isBusy)
-            .accessibilityIdentifier("recover")
-        }
-    }
-
-    private func submit() {
-        guard RecoveryCodeConfirmation.normalize(code).count == 26 else { return }
-        let typed = code
-        Task {
-            await appState.recover(code: typed)
-            code = ""
         }
     }
 }

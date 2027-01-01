@@ -49,17 +49,20 @@ Code prefix and `tock-server.db` filenames keep the old name.
    for logic, or platform APIs. Time-zone resolution happens in the platform
    layer and is passed in as instants (see `domain::review::ReviewWeek`).
 2. **Encryption is client-side** (ADR-002). Sync payloads are ciphertext; never
-   add plaintext to wire frames or server storage. A vault is a package
-   (`header` + SQLCipher `vault.db`, format v3, ADR-022); open it only through
-   `vault::open_with`/`create` so the database is keyed. Never write the Vault
-   Key, recovery code, or Secret Key to disk or logs. That is today's code.
-   [ADR-025](docs/adr/ADR-025-shared-kafkade-vault-format.md) moves the app to
-   the shared [kafkade vault format](https://github.com/kafkade/kafkade-core/blob/main/docs/vault-format.md)
-   (Standard policy): a random device-only database key, always-on encryption
-   with no plaintext fallback, the shared recovery code, backups and iCloud
-   records. Storage and keys move in kafkade-core's Phase 1, backups in
-   Phase 2, sync in Phase 3. Until then don't extend the formats it replaces,
-   and don't add carry-over paths from them.
+   add plaintext to wire frames or server storage. The app's data is a
+   **library** in kafkade-core's shared store, keyed by a random key made on
+   the device and kept only in its Keychain (spec 003,
+   [ADR-025](docs/adr/ADR-025-shared-kafkade-vault-format.md)); open it only
+   through `brega_storage::library::{create, open, join}` and
+   `backup::restore_into_library`. Never open or create a library in another
+   way, and never create, reset or replace one that can't be opened. The
+   dormant crates keep the v3 package (`header` + SQLCipher `vault.db`,
+   ADR-022) through `vault::open_with`/`create`. Never write a library key,
+   the Vault Key, recovery code, or Secret Key to disk or logs. Until backups
+   (Phase 2) and sync (Phase 3) move to the shared
+   [kafkade vault format](https://github.com/kafkade/kafkade-core/blob/main/docs/vault-format.md),
+   the Vault Key and v3 header live inside the library; don't extend the
+   formats ADR-025 replaces, and don't add carry-over paths from them.
 3. **Schema changes are additive numbered migrations** in
    `crates/brega-storage/src/migrations/` registered in `migrations.rs`. Never
    edit an applied migration (checksummed). Ask before changing the vault header

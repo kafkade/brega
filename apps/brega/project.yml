@@ -19,6 +19,11 @@ options:
 packages:
   BregaBindings:
     path: ../../bindings/swift
+  # kafkade's shared Keychain and file protection (spec 003). Keep the version
+  # equal to the kafkade-core tag in the root Cargo.toml (FR-015).
+  KafkadeKit:
+    url: https://github.com/kafkade/kafkade-core
+    exactVersion: 0.4.0
 
 settings:
   base:
@@ -27,9 +32,10 @@ settings:
     MARKETING_VERSION: "0.5.0"
     CURRENT_PROJECT_VERSION: "1"
     # Without a team, builds sign to run locally and the Keychain is
-    # unavailable on macOS (the app then relies on the recovery code). Set
-    # BREGA_DEVELOPMENT_TEAM before `xcodegen generate` to sign with your team
-    # (a free Personal Team works for your own Mac).
+    # unavailable, so the app can't keep its library's key and says so (its
+    # tests use an in-memory Keychain). Set BREGA_DEVELOPMENT_TEAM before
+    # `xcodegen generate` to sign with your team (a free Personal Team works
+    # for your own Mac).
     CODE_SIGN_STYLE: Automatic
     DEVELOPMENT_TEAM: ${BREGA_DEVELOPMENT_TEAM}
     # The Rust core's simulator slice is arm64 only (Apple silicon).
@@ -46,9 +52,15 @@ targets:
     dependencies:
       - package: BregaBindings
         product: BregaSwift
+      - package: KafkadeKit
+        product: KafkadeKeychain
+      - package: KafkadeKit
+        product: KafkadeProtection
     settings:
       base:
         PRODUCT_NAME: Brega
+        # BregaKeychainAccessGroup: the library key's Keychain access group.
+        INFOPLIST_FILE: Brega-Info.plist
         ASSETCATALOG_COMPILER_APPICON_NAME: brega
         PRODUCT_BUNDLE_IDENTIFIER: com.kafkade.brega
         GENERATE_INFOPLIST_FILE: YES
@@ -68,6 +80,8 @@ targets:
       - path: Tests/BregaTests
     dependencies:
       - target: Brega
+      - package: KafkadeKit
+        product: KafkadeTestSupport
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.kafkade.brega.tests

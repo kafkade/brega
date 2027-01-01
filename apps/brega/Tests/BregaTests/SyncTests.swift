@@ -25,7 +25,8 @@ final class SyncTests: XCTestCase {
 
     private func makeState(_ name: String, debounce: Duration = .seconds(600)) -> AppState {
         AppState(
-            vaultPath: dir.appendingPathComponent("\(name).bregavault").path,
+            location: LibraryLocation(path: dir.appendingPathComponent("\(name).bregavault").path),
+            libraryKeys: .inMemory(),
             keyStore: InMemoryVaultKeyStore(),
             presence: FixedUserPresenceCheck(),
             defaults: UserDefaults(suiteName: "brega-sync-\(UUID().uuidString)") ?? .standard,

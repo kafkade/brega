@@ -55,7 +55,10 @@ final class JoinTests: XCTestCase {
         XCTAssertEqual(b.phase, .unlocked)
         let onB = try await h.titles(b)
         XCTAssertEqual(onB, ["Book flights", "Plan trip"])
-        XCTAssertTrue(keysB.hasDeviceKey(vaultId: try XCTUnwrap(joinable)), "its own device copy")
+        let libraryB = try XCTUnwrap(b.libraryId)
+        XCTAssertNotEqual(libraryB, a.libraryId, "a new library")
+        XCTAssertEqual(h.libraryKeys("b").exists(libraryB), .exists, "with its own key")
+        XCTAssertEqual(b.location.currentLibrary(), libraryB)
 
         // Both ways from here.
         _ = try await b.client.addTask(TaskDraft(title: "From the Mac"))
@@ -73,11 +76,10 @@ final class JoinTests: XCTestCase {
         await b.joinICloudVault()
         XCTAssertEqual(b.phase, .welcome)
         XCTAssertFalse(FileManager.default.fileExists(atPath: h.path("b")))
-        XCTAssertFalse(FileManager.default.fileExists(atPath: h.path("b") + ".joining"))
-        XCTAssertTrue(keysB.listSyncedVaultIds().allSatisfy { !keysB.hasDeviceKey(vaultId: $0) })
+        XCTAssertEqual(h.libraryKeys("b").libraries(), [], "no key made")
     }
 
-    func testAnInterruptedJoinLeavesNoVaultAndIsCleanedUpOnLaunch() async throws {
+    func testAnInterruptedJoinNeverBecomesTheLibrary() async throws {
         let (_, keysA, _) = try await deviceA()
         let keysB = InMemoryVaultKeyStore()
         try h.syncKeychain(from: keysA, to: keysB)
@@ -88,12 +90,11 @@ final class JoinTests: XCTestCase {
         await b.joinICloudVault()
         XCTAssertEqual(b.phase, .welcome)
         XCTAssertNotNil(b.errorMessage)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: h.path("b")), "no partial vault")
+        XCTAssertNil(b.location.currentLibrary(), "the half-joined library isn't this device's")
 
-        // A staging package left by a crash is removed on the next launch.
-        try FileManager.default.createDirectory(atPath: h.path("b") + ".joining", withIntermediateDirectories: true)
-        _ = h.makeState("b", keyStore: keysB)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: h.path("b") + ".joining"))
+        // Relaunching doesn't adopt it either: it waits for the erase (spec 003, Phase 10).
+        let relaunch = h.makeState("b", keyStore: keysB)
+        XCTAssertEqual(relaunch.phase, .welcome)
     }
 
     func testWhenICloudCantBeCheckedCreatingNeedsConfirmation() async throws {
@@ -151,12 +152,17 @@ final class JoinTests: XCTestCase {
         await c.recoverFromICloud(code: newCode)
         XCTAssertEqual(c.phase, .unlocked)
 
-        // B adopted the new slot: its vault opens with the new code only.
+        // B adopted the new slot: only the new code is its vault's.
         b.lock()
-        _ = try await BregaWorkspace.recover(path: h.path("b"), recoveryCode: newCode)
+        let libraryB = try XCTUnwrap(b.libraryId)
+        guard case .found(let keyB) = h.libraryKeys("b").read(libraryB, prompt: nil) else {
+            return XCTFail("B has no key")
+        }
+        let ws = try await BregaWorkspace.openLibrary(folder: b.location.folder(for: libraryB).path, key: keyB)
+        _ = try await ws.sealICloudHeaders(recoveryCode: newCode)
         do {
-            _ = try await BregaWorkspace.recover(path: h.path("b"), recoveryCode: oldCode)
-            XCTFail("the old code must not open B")
+            _ = try await ws.sealICloudHeaders(recoveryCode: oldCode)
+            XCTFail("the old code must not be B's")
         } catch BregaError.InvalidCredentials {}
     }
 
@@ -166,7 +172,8 @@ final class JoinTests: XCTestCase {
         let keys = InMemoryVaultKeyStore()
         let defaults = UserDefaults(suiteName: "brega-old-\(UUID().uuidString)")!
         let old = AppState(
-            vaultPath: h.path("old"), keyStore: keys, presence: FixedUserPresenceCheck(),
+            location: LibraryLocation(path: h.path("old")), libraryKeys: h.libraryKeys("old"),
+            keyStore: keys, presence: FixedUserPresenceCheck(),
             defaults: defaults, alertCenter: SilentFocusAlertCenter()
         )
         await old.createVault()
@@ -176,7 +183,8 @@ final class JoinTests: XCTestCase {
         old.lock()
 
         let upgraded = AppState(
-            vaultPath: h.path("old"), keyStore: keys, presence: FixedUserPresenceCheck(),
+            location: LibraryLocation(path: h.path("old")), libraryKeys: h.libraryKeys("old"),
+            keyStore: keys, presence: FixedUserPresenceCheck(),
             defaults: defaults, alertCenter: SilentFocusAlertCenter(),
             syncDatabase: h.database, syncDebounce: .seconds(600)
         )
@@ -218,7 +226,8 @@ final class JoinTests: XCTestCase {
         let keys = InMemoryVaultKeyStore()
         let defaults = UserDefaults(suiteName: "brega-d4-\(UUID().uuidString)")!
         let local = AppState(
-            vaultPath: h.path("d"), keyStore: keys, presence: FixedUserPresenceCheck(),
+            location: LibraryLocation(path: h.path("d")), libraryKeys: h.libraryKeys("d"),
+            keyStore: keys, presence: FixedUserPresenceCheck(),
             defaults: defaults, alertCenter: SilentFocusAlertCenter(),
             syncDatabase: h.database, syncDebounce: .seconds(600)
         )
@@ -252,6 +261,7 @@ final class JoinTests: XCTestCase {
         await d.useICloudVault(code: nil)
         XCTAssertEqual(d.phase, .unlocked)
         XCTAssertNil(d.vaultConflict)
+        XCTAssertEqual(h.libraryKeys("d").libraries()?.count, 2, "the replaced library is kept until the erase")
         let replaced = try await h.titles(d)
         XCTAssertEqual(replaced, ["Book flights", "Plan trip"])
         await d.sync?.syncNow()

@@ -99,7 +99,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   their earlier licences. Outside code isn't accepted for now, so the DCO
   sign-off is gone ([CONTRIBUTING](CONTRIBUTING.md)). Settings → About links
   to the new licence.
-- **Planned encryption design (not built)**: brega will use the shared
+- **Your data is stored with kafkade's shared code and a key made on your
+  device** (#308, [spec 003](specs/003-shared-store-keys/spec.md)): the
+  library is always encrypted, its key never leaves this device's Keychain
+  (behind Face ID, Touch ID or the passcode) and never goes to iCloud, a file
+  or a device backup, and the library itself is left out of device backups. A
+  library that can't be opened (a missing key, another key, damage, a newer
+  version) is explained and kept, never replaced with an empty one, and brega
+  waits when the key isn't on this device yet. Your recovery code now opens
+  your vault from iCloud or a backup, not this device's copy; joining from
+  iCloud or restoring a backup makes a new library with its own key.
+  Building the app yourself now needs a signing team (a free Personal Team
+  works). **Breaking:** vaults from earlier test builds aren't opened or
+  carried over; bring their data back from iCloud or a backup.
+- **Planned encryption design (partly built)**: brega will use the shared
   kafkade vault format (ADR-025). The database key stays on the device and
   encryption can't be turned off. The sync key stays out of iCloud Keychain
   unless you turn that on, and a second device joins with a 30-character

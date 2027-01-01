@@ -202,7 +202,7 @@ for the app, `vault` kept for the dormant crates.
 
 ## Revisions
 
-- 2027-01-01, from `/speckit-analyze` (pending the maintainer's review): the
+- 2027-01-01, Revision 1, from `/speckit-analyze` (accepted by the maintainer 2027-01-01): the
   launch decision checks `library_status` before trusting the pointer. The
   pointer lives outside the library folder and stays in device backups, so
   without this a restored iPhone would show "waiting for this device's key"
@@ -232,8 +232,8 @@ for the app, `vault` kept for the dormant crates.
     (#25 item 3), and every lease is taken with a 5-second wait (#25 item 4).
     Updated: research.md R4 and R9, the contract, data-model.md, quickstart.md,
     and tasks T001, T006, T011, T013, T024–T031, plus Phase 10 (T050–T057).
-- 2027-01-01, Revision 3, from implementing PR 1 (pending the maintainer's
-  review):
+- 2027-01-01, Revision 3, from implementing PR 1 (accepted by the
+  maintainer 2027-01-01):
   - **Backup copy (R10, T035).** A library's backup snapshot is written with
     `ATTACH … KEY` under `HKDF(VK, vault_id, "brega/v3/sqlcipher")` and
     `sqlcipher_export`, with `user_version` copied, so the `BREGABKP` archive
@@ -258,6 +258,30 @@ for the app, `vault` kept for the dormant crates.
     libraries; `sync_substrate.rs` stays on v3 for the dormant CLI. A hidden
     `library::create_at_step` lets the shared checks open, and so migrate, a
     library an earlier build made.
+- 2027-01-01, Revision 4, from implementing PR 2 (accepted by the
+  maintainer 2027-01-01):
+  - **No adopting a key without a pointer.** A join stopped after its library
+    was made but before the pointer moved looks the same as a create stopped
+    there: a key with a complete library and no pointer. Adopting it could make
+    a half-joined library this device's, so launch never does: no pointer means
+    welcome, and such folders wait for Phase 10's clean-up (T055). A pointer
+    to a folder with only leftovers is treated like one with nothing (both
+    have no database).
+  - **Keychain access group.** No `keychain-access-groups` entitlement: a
+    signed app's application identifier, `$(AppIdentifierPrefix)com.kafkade.brega`,
+    is already one of its access groups. An unsigned build has no prefix, so
+    the app shows that it can't keep the key (research R7).
+  - **FFI surface.** Besides `create_vault`, `open_vault_with_key` and
+    `recover_vault`, the v3 `join_vault_with_key`/`_with_code`,
+    `restore_backup`/`_with_key` and `vault_info` left the Swift-facing API,
+    replaced by their library forms, so the app has no way to make a v3
+    vault. The `brega-storage` functions stay for the dormant crates.
+  - **Replacing the vault from iCloud (D4)** joins a new library and moves the
+    pointer once it has pulled everything; the library it replaces stays on
+    disk, with its key, until the erase (Phase 10).
+  - **Screens.** Until Phase 10 the refusal and waiting screens offer Try
+    Again only; closing an unconfirmed new library's workspace on lock lets
+    go of its lease.
 
 ## Approval
 
@@ -265,3 +289,5 @@ for the app, `vault` kept for the dormant crates.
 | --- | --- | --- |
 | 2027-01-01 | Plan | Approved by the maintainer, including the signing-team requirement (R7), the UniFFI functions removed from the app surface, and the interim adapter (Complexity Tracking). Implementation not yet authorized; it also waits for kafkade-core#25 (still open on 2027-01-01; `v0.4.0` is still the latest release) |
 | 2027-01-01 | Plan Revision 2 | The maintainer chose to start on `v0.4.0` with the erase and folder removal deferred until kafkade-core#25 item 1 ships, and to hold an exclusive lease while open with a wait on every lease. Implementation not yet authorized |
+| 2027-01-01 | Plan Revisions 1 and 3 | Accepted by the maintainer. PR 1 merged as #324; PR 2 starts |
+| 2027-01-01 | Plan Revision 4 | Accepted by the maintainer |

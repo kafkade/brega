@@ -20,14 +20,12 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use brega_core::vault::VaultKey;
-use brega_crypto::SecretBytes;
+use brega_storage::library;
 use brega_storage::repo::habit_repo;
-use brega_storage::vault::{self, Unlock};
 use brega_uniffi::{
     BregaHabitDirection, BregaNewArea, BregaNewHabit, BregaNewTask, BregaNewTimeBlock,
-    BregaPriority, BregaReviewWeek, BregaTaskPatch, BregaTimeWindow, Workspace, create_vault,
-    open_vault_with_key,
+    BregaPriority, BregaReviewWeek, BregaTaskPatch, BregaTimeWindow, Workspace, create_library,
+    new_library_key, open_library,
 };
 use time::format_description::well_known::Rfc3339;
 use time::{Date, Duration as TimeDuration, OffsetDateTime, Time};
@@ -107,7 +105,9 @@ fn retitle(title: String) -> BregaTaskPatch {
 /// task.
 /// The workspace, a task sid to open, and the vault key.
 fn fixture(path: &str) -> (Arc<Workspace>, u32, Vec<u8>) {
-    let created = create_vault(path.into(), Some("fixture".into())).expect("create");
+    let library_key = new_library_key().expect("key");
+    let created =
+        create_library(path.into(), library_key.clone(), Some("fixture".into())).expect("create");
     let key = created.vault_key.clone();
     let ws = created.workspace;
     let today = OffsetDateTime::now_utc().date();
@@ -163,10 +163,10 @@ fn fixture(path: &str) -> (Arc<Workspace>, u32, Vec<u8>) {
     // Past habit days can't be logged through the app; backfill directly.
     ws.lock().expect("lock");
     {
-        let bytes: [u8; 32] = key.as_slice().try_into().unwrap();
-        let v = vault::open_with(
+        let bytes: [u8; 32] = library_key.as_slice().try_into().unwrap();
+        let v = library::open(
             std::path::Path::new(path),
-            Unlock::Key(VaultKey::from_secret(SecretBytes::new(bytes))),
+            &kafkade_crypt::DatabaseKey::from_bytes(&bytes),
         )
         .expect("open");
         let conn = v.connection();
@@ -177,7 +177,7 @@ fn fixture(path: &str) -> (Arc<Workspace>, u32, Vec<u8>) {
             }
         }
     }
-    let ws = open_vault_with_key(path.into(), key.clone()).expect("reopen");
+    let ws = open_library(path.into(), library_key).expect("reopen");
 
     // Sync events: everything created so far, then rounds of edits.
     let mut events = ws.sync_collect_local_changes().expect("collect").len();
@@ -225,7 +225,7 @@ fn core_calls_fit_the_responsiveness_budget() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir
         .path()
-        .join("perf.bregavault")
+        .join("perf-library")
         .to_string_lossy()
         .to_string();
     let built = Instant::now();
@@ -387,10 +387,14 @@ fn sync_calls_fit_the_budget(ws: &Arc<Workspace>, sid: u32, key: &[u8], dir: &st
     // A second device (a restored copy) that has caught up.
     let bak = dir.join("perf.bregabak").to_string_lossy().to_string();
     ws.create_backup(bak.clone()).unwrap();
-    let other = dir.join("other.bregavault").to_string_lossy().to_string();
-    let b = brega_uniffi::restore_backup_with_key(bak, other, key.to_vec())
-        .unwrap()
-        .workspace;
+    let other = dir.join("other-library").to_string_lossy().to_string();
+    let b = brega_uniffi::restore_library_backup_with_key(
+        bak,
+        other,
+        new_library_key().unwrap(),
+        key.to_vec(),
+    )
+    .unwrap();
     b.sync_apply_pulled(Vec::new(), b"0".to_vec(), false)
         .unwrap();
     let (_, relay) = drain(&b);

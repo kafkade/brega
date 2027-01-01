@@ -22,7 +22,8 @@ final class BackupTests: XCTestCase {
 
     private func makeState(_ name: String, keyStore: InMemoryVaultKeyStore) -> AppState {
         AppState(
-            vaultPath: dir.appendingPathComponent("\(name).bregavault").path,
+            location: LibraryLocation(path: dir.appendingPathComponent("\(name).bregavault").path),
+            libraryKeys: .inMemory(),
             keyStore: keyStore,
             presence: FixedUserPresenceCheck(),
             defaults: UserDefaults(suiteName: "brega-backup-\(UUID().uuidString)") ?? .standard,
@@ -30,8 +31,9 @@ final class BackupTests: XCTestCase {
         )
     }
 
-    /// An unlocked vault with one task, a saved backup file, and its code.
-    private func backedUpVault(keyStore: InMemoryVaultKeyStore) async throws -> (file: URL, code: String) {
+    /// An unlocked vault with one task, a saved backup file, its code, and
+    /// its library's id.
+    private func backedUpVault(keyStore: InMemoryVaultKeyStore) async throws -> (file: URL, code: String, library: Data?) {
         let old = makeState("old", keyStore: keyStore)
         await old.createVault()
         let code = try XCTUnwrap(old.pendingRecoveryCode)
@@ -47,11 +49,11 @@ final class BackupTests: XCTestCase {
         old.backupSaved(temp, saved: true)
         XCTAssertNotNil(old.lastBackupDate)
         XCTAssertFalse(FileManager.default.fileExists(atPath: temp.path), "temporary copy removed")
-        return (saved, code)
+        return (saved, code, old.libraryId)
     }
 
     func testRestoreOnANewDeviceWithTheRecoveryCode() async throws {
-        let (file, code) = try await backedUpVault(keyStore: InMemoryVaultKeyStore())
+        let (file, code, original) = try await backedUpVault(keyStore: InMemoryVaultKeyStore())
 
         // A new device: no vault, and no key in its Keychain.
         let fresh = makeState("new", keyStore: InMemoryVaultKeyStore())
@@ -68,6 +70,9 @@ final class BackupTests: XCTestCase {
         await fresh.restoreBackup(candidate, code: code)
         XCTAssertEqual(fresh.phase, .unlocked)
         XCTAssertTrue(fresh.hasStoredKey, "the key is kept for the next unlock")
+        XCTAssertNotNil(fresh.libraryId)
+        XCTAssertNotEqual(fresh.libraryId, original, "a new library with its own key")
+        XCTAssertEqual(fresh.location.currentLibrary(), fresh.libraryId, "pointed at once restored")
         let tasks = try await fresh.client.listTasks(filter: .inbox)
         XCTAssertEqual(tasks.map(\.title), ["Kept"])
     }
@@ -75,7 +80,7 @@ final class BackupTests: XCTestCase {
     func testRestoreWithTheKeyFromICloudKeychain() async throws {
         // Both devices share iCloud Keychain.
         let keychain = InMemoryVaultKeyStore()
-        let (file, _) = try await backedUpVault(keyStore: keychain)
+        let (file, _, _) = try await backedUpVault(keyStore: keychain)
 
         let fresh = makeState("new", keyStore: keychain)
         let inspected = await fresh.inspectBackup(at: file)

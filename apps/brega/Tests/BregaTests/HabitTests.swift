@@ -22,7 +22,7 @@ final class HabitTests: XCTestCase {
 
     private func makeClient() async throws -> BregaCoreClient {
         let path = dir.appendingPathComponent("h.bregavault").path
-        let created = try await BregaWorkspace.createVault(path: path, deviceLabel: "test")
+        let created = try await createTestLibrary(path: path, deviceLabel: "test")
         return BregaCoreClient(workspace: created.workspace)
     }
 

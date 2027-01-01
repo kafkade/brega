@@ -20,9 +20,10 @@ final class TaskClientTests: XCTestCase {
         try? FileManager.default.removeItem(at: dir)
     }
 
+    /// A client on a new library, and the library's key.
     private func makeClient() async throws -> (client: BregaCoreClient, vaultKey: Data) {
-        let created = try await BregaWorkspace.createVault(path: path, deviceLabel: "test")
-        return (BregaCoreClient(workspace: created.workspace), created.vaultKey)
+        let created = try await createTestLibrary(path: path, deviceLabel: "test")
+        return (BregaCoreClient(workspace: created.workspace), created.key)
     }
 
     func testAddStoresEveryFieldAndListsFollowThem() async throws {
@@ -137,7 +138,7 @@ final class TaskClientTests: XCTestCase {
     }
 
     func testEditingLeavesUnchangedFieldsAsStored() async throws {
-        let created = try await BregaWorkspace.createVault(path: path, deviceLabel: "test")
+        let created = try await createTestLibrary(path: path, deviceLabel: "test")
         let workspace = created.workspace
         let client = BregaCoreClient(workspace: workspace)
         // Another client may store a planned day with a time.
@@ -165,7 +166,7 @@ final class TaskClientTests: XCTestCase {
         ))
         try await client.lock()
 
-        let reopened = try await BregaWorkspace.open(path: path, vaultKey: vaultKey)
+        let reopened = try await BregaWorkspace.openLibrary(folder: path, key: vaultKey)
         let again = BregaCoreClient(workspace: reopened)
         let tasks = try await again.listTasks(filter: .today)
         let task = try XCTUnwrap(tasks.first { $0.title == "Persisted" })
