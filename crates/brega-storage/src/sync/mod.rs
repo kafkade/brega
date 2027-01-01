@@ -192,7 +192,13 @@ pub fn pending_reconcile(vault: &OpenVault) -> Result<bool, Error> {
 /// # Errors
 /// [`Error::Sqlite`] on persistence failure.
 pub fn set_pending_reconcile(vault: &OpenVault) -> Result<(), Error> {
-    state::set_state_str(vault.connection(), KEY_PENDING_RECONCILE, "1")
+    mark_pending_reconcile(vault.connection())
+}
+
+/// [`set_pending_reconcile`] on a connection, for a library still being
+/// joined inside one transaction.
+pub(crate) fn mark_pending_reconcile(conn: &Connection) -> Result<(), Error> {
+    state::set_state_str(conn, KEY_PENDING_RECONCILE, "1")
 }
 
 /// Clear the one-shot reconcile-before-push flag, once the reconcile pull

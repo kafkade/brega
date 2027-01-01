@@ -16,7 +16,9 @@ use brega_storage::vault::{self, Unlock};
 use zeroize::Zeroizing;
 
 use crate::BregaError;
-use crate::lifecycle::BregaVaultRecovered;
+use std::sync::Arc;
+
+use crate::lifecycle::{self, BregaVaultRecovered};
 use crate::workspace::Workspace;
 
 /// A backup that was written.
@@ -159,6 +161,67 @@ pub fn restore_backup_with_key(
     )
     .map_err(map_restore_err)?;
     opened(&target, vault_path, Unlock::Key(key()))
+}
+
+/// Restore the backup at `backup_path` into a new library in `folder`.
+///
+/// `key` is this device's new library key, already in the Keychain, and
+/// `recovery_code` the code that was current when the backup was made. The
+/// library gets a fresh device identity. Returns it with the Vault Key for the
+/// synced Keychain item.
+///
+/// # Errors
+/// [`BregaError::InvalidInput`] for a malformed code or key,
+/// [`BregaError::InvalidCredentials`] for a wrong code or a file that isn't
+/// a backup, [`BregaError::InvalidState`] for a damaged backup,
+/// [`BregaError::Refused`] if a library is already in `folder`.
+#[allow(clippy::needless_pass_by_value)]
+#[uniffi::export]
+pub fn restore_library_backup(
+    backup_path: String,
+    folder: String,
+    key: Vec<u8>,
+    recovery_code: String,
+) -> Result<BregaVaultRecovered, BregaError> {
+    let key = lifecycle::parse_library_key(key)?;
+    let code = lifecycle::parse_code(recovery_code)?;
+    let v = backup::restore_into_library(
+        &PathBuf::from(backup_path),
+        &PathBuf::from(&folder),
+        &key,
+        Unlock::Recovery(&code),
+    )
+    .map_err(map_restore_err)?;
+    Ok(BregaVaultRecovered {
+        vault_key: v.vault_key().as_secret().expose_secret().to_vec(),
+        workspace: lifecycle::workspace(v, folder),
+    })
+}
+
+/// Restore a backup into a new library with the Vault Key (e.g. from iCloud
+/// Keychain); as [`restore_library_backup`].
+///
+/// # Errors
+/// As [`restore_library_backup`]; [`BregaError::InvalidInput`] for a Vault
+/// Key that isn't 32 bytes.
+#[allow(clippy::needless_pass_by_value)]
+#[uniffi::export]
+pub fn restore_library_backup_with_key(
+    backup_path: String,
+    folder: String,
+    key: Vec<u8>,
+    vault_key: Vec<u8>,
+) -> Result<Arc<Workspace>, BregaError> {
+    let key = lifecycle::parse_library_key(key)?;
+    let vk = lifecycle::parse_key(vault_key)?;
+    let v = backup::restore_into_library(
+        &PathBuf::from(backup_path),
+        &PathBuf::from(&folder),
+        &key,
+        Unlock::Key(vk),
+    )
+    .map_err(map_restore_err)?;
+    Ok(lifecycle::workspace(v, folder))
 }
 
 #[uniffi::export]

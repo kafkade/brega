@@ -148,7 +148,7 @@ fn hex_short(b: &[u8]) -> String {
 ///
 /// Matches `Argon2Params::BREGA_V1` (architecture §5.2):
 /// `t = 3, m = 64 MiB, p = 1`.
-const VAULT_INIT_ARGON2: Argon2HeaderParams = Argon2HeaderParams {
+pub(crate) const VAULT_INIT_ARGON2: Argon2HeaderParams = Argon2HeaderParams {
     t: 3,
     m_kib: 65_536,
     p: 1,
@@ -162,11 +162,23 @@ const VAULT_INIT_KDF_VERSION: u16 = 1;
 ///
 /// `OpenVault` is `Send + !Sync`: only one writer at a time.
 pub struct OpenVault {
+    // Dropped first, so the connection closes before the lease is released.
     conn: Connection,
     vk: VaultKey,
     header: VaultHeader,
     device: LocalDevice,
     path: PathBuf,
+    home: HeaderHome,
+    _lease: Option<kafkade_store::Lease>,
+}
+
+/// Where an open vault's header lives.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HeaderHome {
+    /// The `header` file of a v3 package (the dormant crates).
+    Package,
+    /// The interim row inside a library (spec 003, research R3).
+    Library,
 }
 
 // rusqlite::Connection is Send+!Sync; VaultKey is Send+Sync; this
@@ -188,6 +200,42 @@ impl core::fmt::Debug for OpenVault {
 }
 
 impl OpenVault {
+    /// An open library as a vault: its connection, the vault key and header
+    /// from its interim rows, this device, its folder, and the lease it holds
+    /// while open.
+    pub(crate) const fn from_library(
+        conn: Connection,
+        vk: VaultKey,
+        header: VaultHeader,
+        device: LocalDevice,
+        folder: PathBuf,
+        lease: kafkade_store::Lease,
+    ) -> Self {
+        Self {
+            conn,
+            vk,
+            header,
+            device,
+            path: folder,
+            home: HeaderHome::Library,
+            _lease: Some(lease),
+        }
+    }
+
+    /// Whether this vault is a library (spec 003) rather than a v3 package.
+    #[must_use]
+    pub fn is_library(&self) -> bool {
+        self.home == HeaderHome::Library
+    }
+
+    /// Store `header` where this vault keeps it.
+    fn store_header(&self, header: &VaultHeader) -> Result<(), Error> {
+        match self.home {
+            HeaderHome::Package => write_header(&self.path, header),
+            HeaderHome::Library => crate::library::interim::write_header(&self.conn, header),
+        }
+    }
+
     /// Borrow the open `SQLite` connection.
     #[must_use]
     pub const fn connection(&self) -> &Connection {
@@ -238,7 +286,7 @@ impl OpenVault {
         let code = RecoveryCode::generate().map_err(map_core_err)?;
         let mut header = self.header.clone();
         header.recovery = Some(code.wrap(&self.vk, &header).map_err(map_core_err)?);
-        write_header(&self.path, &header)?;
+        self.store_header(&header)?;
         self.header = header;
         Ok(code)
     }
@@ -261,7 +309,7 @@ impl OpenVault {
         }
         let mut next = self.header.clone();
         next.recovery.clone_from(&header.recovery);
-        write_header(&self.path, &next)?;
+        self.store_header(&next)?;
         self.header = next;
         Ok(true)
     }
@@ -340,6 +388,8 @@ pub fn open_with(path: &Path, unlock: Unlock<'_>) -> Result<OpenVault, Error> {
         header,
         device,
         path: path.to_path_buf(),
+        home: HeaderHome::Package,
+        _lease: None,
     };
     // Apply events an older build set aside, now that this build may know
     // their kind (#251). Never blocks unlocking.
@@ -614,7 +664,7 @@ pub(crate) fn key_connection(
     }
 }
 
-fn new_header(vault_id: Uuid, account_id: Uuid) -> Result<VaultHeader, Error> {
+pub(crate) fn new_header(vault_id: Uuid, account_id: Uuid) -> Result<VaultHeader, Error> {
     let mut kdf_salt = [0_u8; 16];
     let mut hkdf_salt = [0_u8; 32];
     brega_crypto::random::fill_random(&mut kdf_salt)?;
@@ -680,6 +730,8 @@ fn create_package(
                     signing_key,
                 },
                 path: path.to_path_buf(),
+                home: HeaderHome::Package,
+                _lease: None,
             })
         }
         Err(e) => {
@@ -700,7 +752,7 @@ fn local_device_key(vk: &VaultKey) -> Result<brega_crypto::aead::Key, Error> {
     Ok(brega_crypto::aead::Key::from_secret(derived))
 }
 
-fn save_local_device(
+pub(crate) fn save_local_device(
     conn: &Connection,
     vk: &VaultKey,
     device_id: &[u8; 16],
@@ -719,7 +771,7 @@ fn save_local_device(
     Ok(())
 }
 
-fn load_local_device(conn: &Connection, vk: &VaultKey) -> Result<LocalDevice, Error> {
+pub(crate) fn load_local_device(conn: &Connection, vk: &VaultKey) -> Result<LocalDevice, Error> {
     let device_id: Vec<u8> = conn.query_row(
         "SELECT value FROM vault_meta WHERE key = 'local_device_id'",
         [],
@@ -759,7 +811,7 @@ fn load_local_device(conn: &Connection, vk: &VaultKey) -> Result<LocalDevice, Er
     })
 }
 
-fn register_device(
+pub(crate) fn register_device(
     conn: &Connection,
     device_id: &[u8; 16],
     verifying: &VerifyingKey,
@@ -776,7 +828,7 @@ fn register_device(
     Ok(())
 }
 
-const fn map_core_err(e: CoreError) -> Error {
+pub(crate) const fn map_core_err(e: CoreError) -> Error {
     match e {
         CoreError::InvalidVaultOrCredentials => Error::InvalidVaultOrCredentials,
         CoreError::UnsupportedVaultVersion { .. } => Error::UnsupportedVaultVersion,
@@ -785,6 +837,6 @@ const fn map_core_err(e: CoreError) -> Error {
     }
 }
 
-const fn map_crypto_err(e: brega_crypto::Error) -> Error {
+pub(crate) const fn map_crypto_err(e: brega_crypto::Error) -> Error {
     Error::Crypto(e)
 }
