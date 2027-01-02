@@ -14,6 +14,15 @@ import BregaSwift
 final class ICloudHarness {
     let dir: URL
     let database = FakeSyncDatabase()
+    /// Each device's own Keychain for library keys, kept across relaunches.
+    private var libraryKeys: [String: LibraryKeyStore] = [:]
+
+    func libraryKeys(_ name: String) -> LibraryKeyStore {
+        if let keys = libraryKeys[name] { return keys }
+        let keys = LibraryKeyStore.inMemory()
+        libraryKeys[name] = keys
+        return keys
+    }
 
     init() throws {
         dir = FileManager.default.temporaryDirectory
@@ -36,7 +45,8 @@ final class ICloudHarness {
         debounce: Duration = .seconds(600)
     ) -> AppState {
         AppState(
-            vaultPath: path(name),
+            location: LibraryLocation(path: path(name)),
+            libraryKeys: libraryKeys(name),
             keyStore: keyStore,
             presence: presence,
             defaults: UserDefaults(suiteName: "brega-icloud-\(UUID().uuidString)") ?? .standard,

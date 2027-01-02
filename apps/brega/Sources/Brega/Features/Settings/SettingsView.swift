@@ -27,11 +27,6 @@ struct SettingsView: View {
                     confirmReset = true
                 }
                 .disabled(appState.isBusy || !appState.hasStoredKey)
-                if !appState.hasStoredKey {
-                    Text("This device doesn't store the vault key, so your recovery code is the only way in and can't be reset here.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
                 if let message = appState.errorMessage {
                     Label(message, systemImage: "exclamationmark.triangle.fill")
                         .foregroundStyle(BregaTheme.Colors.destructive)
@@ -40,7 +35,7 @@ struct SettingsView: View {
             } header: {
                 Text("Security")
             } footer: {
-                Text("The vault key is kept in the Keychain. Your recovery code opens the vault on a device that doesn't have the key.")
+                Text("This device's key is kept only in its Keychain. Your recovery code opens your vault from iCloud or from a backup.")
             }
             .alert("Reset recovery code?", isPresented: $confirmReset) {
                 Button("Reset", role: .destructive) {

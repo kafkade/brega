@@ -107,6 +107,18 @@ final class AccessibilityUITests: XCTestCase {
         app.buttons["Lock Vault"].tap()
         XCTAssertTrue(app.buttons["unlock"].waitForExistence(timeout: 10))
         audit(app, "Unlock")
+        app.terminate()
+
+        // A library that can't be opened, and one waiting for its key
+        // (spec 003), each started directly.
+        for (argument, screen) in [("damaged", "Refused"), ("earlierBuild", "Earlier build"), ("waiting", "Waiting for key")] {
+            app.launchArguments = ["-uiTesting", "-uiTestingRefusal", argument]
+                + (textSize.map { ["-UIPreferredContentSizeCategoryName", $0] } ?? [])
+            app.launch()
+            XCTAssertTrue(app.buttons["tryAgain"].waitForExistence(timeout: 10))
+            audit(app, screen)
+            app.terminate()
+        }
     }
 
     /// Reported as clipped at the largest text size but fully visible and
@@ -197,8 +209,8 @@ final class AccessibilityUITests: XCTestCase {
         }
     }
 
-    /// Onboard: the welcome screen and the recovery code form, then create
-    /// the vault and confirm its recovery code.
+    /// Onboard: the welcome screen and what the recovery code opens, then
+    /// create the vault and confirm its recovery code.
     @MainActor
     private func createVault(_ app: XCUIApplication) {
         let create = app.buttons["createVault"]
@@ -207,8 +219,8 @@ final class AccessibilityUITests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [enabled], timeout: 10), .completed, "iCloud was checked")
         audit(app, "Welcome")
         app.buttons["showRecover"].tap()
-        XCTAssertTrue(app.textFields["recoveryCodeInput"].waitForExistence(timeout: 5))
-        audit(app, "Enter recovery code")
+        XCTAssertTrue(app.staticTexts["recoveryCodeExplained"].waitForExistence(timeout: 5))
+        audit(app, "What the recovery code opens")
         app.buttons["Back"].tap()
         XCTAssertTrue(create.waitForExistence(timeout: 5))
         create.tap()

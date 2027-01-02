@@ -1,11 +1,10 @@
-//! App vault lifecycle (vault format v3, ADR-022): create a vault, open it
-//! with the Vault Key from the Keychain, recover it with the recovery code.
+//! This device's library (spec 003): create it with a key made on this
+//! device, open it, and join or restore into a new one. A new device joins
+//! the vault in iCloud (spec 001, ADR-024) with its sealed header and either
+//! the synced Vault Key or the recovery code.
 //!
-//! A new device joins a vault from iCloud (spec 001, ADR-024) with the
-//! vault's sealed header and either the synced key or the recovery code.
-//!
-//! The Vault Key crosses the FFI boundary only to be stored in (or read
-//! from) the Keychain by the app. It is never logged.
+//! Keys cross the FFI boundary only to be stored in (or read from) the
+//! Keychain by the app. They are never logged.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -13,24 +12,14 @@ use std::sync::Arc;
 use brega_core::vault::{self as core_vault, RecoveryCode, VaultKey};
 use brega_crypto::SecretBytes;
 use brega_storage::library;
-use brega_storage::vault::{self, Unlock};
 use kafkade_crypt::DatabaseKey;
 use zeroize::Zeroizing;
 
 use crate::BregaError;
 use crate::workspace::Workspace;
 
-/// A newly created vault. Its recovery code isn't a field here: take it once
-/// with [`Workspace::take_new_recovery_code`] (spec 002).
-#[derive(uniffi::Record)]
-pub struct BregaVaultCreated {
-    /// Open workspace.
-    pub workspace: Arc<Workspace>,
-    /// The 32-byte Vault Key, to store in the Keychain.
-    pub vault_key: Vec<u8>,
-}
-
-/// A vault opened with its recovery code on a new device.
+/// A library joined or restored with the recovery code, with the Vault Key
+/// for the synced iCloud Keychain item.
 #[derive(uniffi::Record)]
 pub struct BregaVaultRecovered {
     /// Open workspace.
@@ -54,16 +43,6 @@ pub fn workspace(v: brega_storage::OpenVault, path: String) -> Arc<Workspace> {
 
 fn key_bytes(v: &brega_storage::OpenVault) -> Vec<u8> {
     v.vault_key().as_secret().expose_secret().to_vec()
-}
-
-fn map_open_err(e: brega_storage::Error) -> BregaError {
-    match e {
-        brega_storage::Error::NotFound => BregaError::VaultNotFound,
-        brega_storage::Error::VaultNeedsReinit => BregaError::InvalidState {
-            message: e.to_string(),
-        },
-        other => other.into(),
-    }
 }
 
 /// Map a sealing or opening failure without revealing its cause.
@@ -107,92 +86,6 @@ pub fn parse_code(recovery_code: String) -> Result<RecoveryCode, BregaError> {
     })
 }
 
-/// Non-secret facts about a vault, read from its header without unlocking.
-#[derive(uniffi::Record)]
-pub struct BregaVaultInfo {
-    /// Vault UUID.
-    pub vault_id: String,
-    /// Vault format version.
-    pub format_version: u16,
-    /// Whether the header has a recovery-code slot.
-    pub has_recovery_slot: bool,
-}
-
-/// Read a vault's header without unlocking it (e.g. to find which Keychain
-/// item holds its key).
-///
-/// # Errors
-/// [`BregaError::VaultNotFound`] if absent, [`BregaError::InvalidState`] for
-/// an older vault format, [`BregaError::InvalidCredentials`] if malformed.
-#[uniffi::export]
-#[allow(clippy::needless_pass_by_value)]
-pub fn vault_info(path: String) -> Result<BregaVaultInfo, BregaError> {
-    let status = vault::status(&PathBuf::from(&path)).map_err(map_open_err)?;
-    Ok(BregaVaultInfo {
-        vault_id: status.vault_id.to_string(),
-        format_version: status.format_version,
-        has_recovery_slot: status.has_recovery_slot,
-    })
-}
-
-/// Create a new vault package at `path` with a fresh Vault Key and
-/// recovery code. Fails if `path` exists. The new workspace holds the code
-/// until [`Workspace::take_new_recovery_code`] takes it.
-///
-/// # Errors
-/// [`BregaError::StorageError`] on I/O or database failures.
-#[allow(clippy::needless_pass_by_value)]
-#[uniffi::export]
-pub fn create_vault(
-    path: String,
-    device_label: Option<String>,
-) -> Result<BregaVaultCreated, BregaError> {
-    let (v, code) = vault::create(&PathBuf::from(&path), device_label.as_deref())?;
-    let vault_key = key_bytes(&v);
-    let workspace = workspace(v, path);
-    workspace.hold_new_recovery_code(code.to_display());
-    Ok(BregaVaultCreated {
-        workspace,
-        vault_key,
-    })
-}
-
-/// Open the vault at `path` with its Vault Key (from the Keychain).
-///
-/// # Errors
-/// [`BregaError::VaultNotFound`] if absent, [`BregaError::InvalidInput`]
-/// if the key isn't 32 bytes, [`BregaError::InvalidCredentials`] for a
-/// wrong key, [`BregaError::InvalidState`] for an older vault format.
-#[allow(clippy::needless_pass_by_value)]
-#[uniffi::export]
-pub fn open_vault_with_key(path: String, vault_key: Vec<u8>) -> Result<Arc<Workspace>, BregaError> {
-    let vk = parse_key(vault_key)?;
-    let v = vault::open_with(&PathBuf::from(&path), Unlock::Key(vk)).map_err(map_open_err)?;
-    Ok(workspace(v, path))
-}
-
-/// Open the vault at `path` with its recovery code, returning the Vault Key
-/// for this device's Keychain.
-///
-/// # Errors
-/// [`BregaError::InvalidInput`] for a malformed code,
-/// [`BregaError::InvalidCredentials`] for a wrong one, otherwise as
-/// [`open_vault_with_key`].
-#[allow(clippy::needless_pass_by_value)]
-#[uniffi::export]
-pub fn recover_vault(
-    path: String,
-    recovery_code: String,
-) -> Result<BregaVaultRecovered, BregaError> {
-    let code = parse_code(recovery_code)?;
-    let v =
-        vault::open_with(&PathBuf::from(&path), Unlock::Recovery(&code)).map_err(map_open_err)?;
-    Ok(BregaVaultRecovered {
-        vault_key: key_bytes(&v),
-        workspace: workspace(v, path),
-    })
-}
-
 /// The id of the vault whose sealed `header-k` this key opens (to check a
 /// synced key belongs to the vault in iCloud before joining).
 ///
@@ -208,54 +101,6 @@ pub fn sealed_header_vault_id(
     let vk = parse_key(vault_key)?;
     let header = core_vault::open_header_with_key(&sealed_header_k, &vk).map_err(map_sealed_err)?;
     Ok(header.vault_id.to_string())
-}
-
-/// Join the vault in iCloud as a new device at `path` (which must not
-/// exist), with the synced Vault Key. The vault starts empty and pushes
-/// nothing until it has pulled the whole feed.
-///
-/// # Errors
-/// [`BregaError::InvalidCredentials`] if the key doesn't open the sealed
-/// header, [`BregaError::InvalidInput`] for a malformed key,
-/// [`BregaError::StorageError`] if `path` exists or can't be written.
-#[allow(clippy::needless_pass_by_value)]
-#[uniffi::export]
-pub fn join_vault_with_key(
-    path: String,
-    sealed_header_k: Vec<u8>,
-    vault_key: Vec<u8>,
-    device_label: Option<String>,
-) -> Result<Arc<Workspace>, BregaError> {
-    let vk = parse_key(vault_key)?;
-    let header = core_vault::open_header_with_key(&sealed_header_k, &vk).map_err(map_sealed_err)?;
-    let v = vault::join(&PathBuf::from(&path), &header, vk, device_label.as_deref())?;
-    Ok(workspace(v, path))
-}
-
-/// Join the vault in iCloud as a new device at `path` with its recovery
-/// code (no synced key), returning the Vault Key for this device's Keychain.
-///
-/// # Errors
-/// [`BregaError::InvalidCredentials`] for a wrong code or a damaged header,
-/// [`BregaError::InvalidInput`] for a malformed code, otherwise as
-/// [`join_vault_with_key`].
-#[allow(clippy::needless_pass_by_value)]
-#[uniffi::export]
-pub fn join_vault_with_code(
-    path: String,
-    sealed_header_r: Vec<u8>,
-    recovery_code: String,
-    device_label: Option<String>,
-) -> Result<BregaVaultRecovered, BregaError> {
-    let code = parse_code(recovery_code)?;
-    let header =
-        core_vault::open_header_with_code(&sealed_header_r, &code).map_err(map_sealed_err)?;
-    let vk = code.unwrap(&header).map_err(map_sealed_err)?;
-    let v = vault::join(&PathBuf::from(&path), &header, vk, device_label.as_deref())?;
-    Ok(BregaVaultRecovered {
-        vault_key: key_bytes(&v),
-        workspace: workspace(v, path),
-    })
 }
 
 // ── This device's library (spec 003, contracts/ffi-library.md) ──────────

@@ -14,6 +14,15 @@
 > [ADR-023](ADR-023-app-sync-transport-boundary.md) §1, and, for the app,
 > [ADR-002](ADR-002-end-to-end-encryption.md)'s key hierarchy. The format lives
 > in kafkade-core; this ADR links to it and doesn't copy it.
+>
+> **2027-01-01, Phase 1 done for the app**
+> ([spec 003](../../specs/003-shared-store-keys/spec.md), kafkade-core
+> `v0.4.0`): storage and keys are the shared store's, with the Standard key
+> policy. Until Phases 2 and 3, the vault key and the v3 header stay as two
+> rows inside the encrypted library (the interim adapter), so today's backups,
+> sync and iCloud joining keep working; they go with the formats they serve.
+> Erasing this device's library waits for kafkade-core's shared removal of a
+> library folder.
 
 ## Context
 

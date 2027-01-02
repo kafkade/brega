@@ -1,15 +1,21 @@
+import CryptoKit
 import Foundation
+import KafkadeKeychain
+import KafkadeProtection
+import KafkadeTestSupport
 import XCTest
 
 @testable import Brega
 import BregaSwift
 
-/// Onboarding, unlock, and recovery flow (#235, R-01) against the real Rust
-/// core, with an in-memory key store in place of the Keychain.
+/// Onboarding, unlock, and the library that can't be opened (#235, R-01,
+/// spec 003) against the real Rust core, with `KafkadeTestSupport`'s
+/// Keychain double in place of the Keychain.
 @MainActor
 final class UnlockFlowTests: XCTestCase {
     private var dir: URL!
-    private var path: String!
+    private var keychain: KeychainDouble!
+    private var keys: LibraryKeyStore!
     private var store: InMemoryVaultKeyStore!
     private var defaults: UserDefaults!
 
@@ -17,7 +23,8 @@ final class UnlockFlowTests: XCTestCase {
         dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("brega-flow-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        path = dir.appendingPathComponent("v.bregavault").path
+        keychain = KeychainDouble()
+        keys = LibraryKeyStore(keychain: keychain, accessGroup: "TESTTEAMID.com.kafkade.brega")
         store = InMemoryVaultKeyStore()
         defaults = UserDefaults(suiteName: "brega-tests-\(UUID().uuidString)")
     }
@@ -26,25 +33,60 @@ final class UnlockFlowTests: XCTestCase {
         try? FileManager.default.removeItem(at: dir)
     }
 
-    private func makeState(presence: VaultKeyError? = nil) -> AppState {
+    private var location: LibraryLocation { LibraryLocation(root: dir) }
+
+    private func makeState(presence: VaultKeyError? = nil, keys: LibraryKeyStore? = nil) -> AppState {
         AppState(
-            vaultPath: path, keyStore: store,
+            location: location, libraryKeys: keys ?? self.keys, keyStore: store,
             presence: FixedUserPresenceCheck(result: presence), defaults: defaults
         )
     }
 
-    private func vaultId() throws -> String {
-        try vaultInfo(path: path).vaultId
-    }
-
-    /// Create a vault and confirm its code; returns the code.
+    /// Create a library and confirm its code; returns the code.
+    @discardableResult
     private func createAndConfirm(_ state: AppState) async throws -> String {
         await state.createVault()
-        let code = try XCTUnwrap(state.pendingRecoveryCode)
+        let code = try XCTUnwrap(state.pendingRecoveryCode, state.errorMessage ?? "")
         let ok = await state.confirmRecoveryCode(typed: RecoveryCodeConfirmation.expectedGroup(of: code))
         XCTAssertTrue(ok)
         return code
     }
+
+    private func libraryId() throws -> Data {
+        try XCTUnwrap(location.currentLibrary())
+    }
+
+    private func key() throws -> Data {
+        guard case .found(let key) = keys.read(try libraryId(), prompt: nil) else {
+            throw XCTSkip("no key")
+        }
+        return key
+    }
+
+    /// Every file under the root by path, with a hash of its bytes.
+    private func snapshot() throws -> [String: Data] {
+        var files: [String: Data] = [:]
+        let all = FileManager.default.enumerator(at: dir, includingPropertiesForKeys: [.isRegularFileKey])
+        while let url = all?.nextObject() as? URL {
+            guard try url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else { continue }
+            files[url.path] = Data(SHA256.hash(data: try Data(contentsOf: url)))
+        }
+        return files
+    }
+
+    /// Whether `code` is the library's current recovery code.
+    private func codeOpensTheVault(_ code: String) async throws -> Bool {
+        let ws = try await BregaWorkspace.openLibrary(folder: location.folder(for: try libraryId()).path, key: key())
+        defer { Task { try? await ws.lock() } }
+        do {
+            _ = try await ws.sealICloudHeaders(recoveryCode: code)
+            return true
+        } catch BregaError.InvalidCredentials {
+            return false
+        }
+    }
+
+    // MARK: - Create and unlock (User Story 1)
 
     func testFirstLaunchShowsCodeOnceAndNeedsConfirmation() async throws {
         let state = makeState()
@@ -53,8 +95,12 @@ final class UnlockFlowTests: XCTestCase {
         await state.createVault()
         let code = try XCTUnwrap(state.pendingRecoveryCode)
         XCTAssertEqual(code.count, 30)
-        let id = try XCTUnwrap(state.vaultId)
-        XCTAssertTrue(store.hasDeviceKey(vaultId: id) && store.hasSyncedKey(vaultId: id))
+        let id = try libraryId()
+        XCTAssertEqual(keys.exists(id), .exists, "the library key is in the Keychain")
+        XCTAssertEqual(try key().count, 32)
+        let vault = try XCTUnwrap(state.vaultId)
+        XCTAssertTrue(store.hasSyncedKey(vaultId: vault), "the vault key is kept for joining")
+        XCTAssertNotEqual(try store.loadSyncedKey(vaultId: vault), try key(), "two different keys")
         XCTAssertNotEqual(state.phase, .unlocked, "no access before confirming")
 
         let wrong = await state.confirmRecoveryCode(typed: "000000")
@@ -70,7 +116,7 @@ final class UnlockFlowTests: XCTestCase {
 
     func testRelaunchUnlocksWithTheStoredKey() async throws {
         let first = makeState()
-        _ = try await createAndConfirm(first)
+        try await createAndConfirm(first)
         _ = try await first.client.addTask(TaskDraft(title: "kept"))
         first.lock()
 
@@ -83,59 +129,72 @@ final class UnlockFlowTests: XCTestCase {
         XCTAssertTrue(tasks.contains { $0.title == "kept" })
     }
 
-    func testCancelledOrFailedBiometricsLeaveTheVaultLocked() async throws {
-        _ = try await createAndConfirm(makeState())
+    func testTheLibraryKeyIsThisDeviceOnlyAndNeedsUserPresence() throws {
+        let item = try XCTUnwrap(keys.item(for: Data(repeating: 1, count: 16)))
+        XCTAssertEqual(item.service, "com.kafkade.brega")
+        XCTAssertEqual(item.name, "database." + String(repeating: "01", count: 16))
+        // Both availabilities are "this device only": never synced or restored elsewhere.
+        XCTAssertEqual(item.availability, .whileUnlocked)
+        XCTAssertEqual(item.faceID, .userPresence)
+        XCTAssertEqual(LibraryKeyStore.system().item(for: Data(repeating: 1, count: 16))?.faceID, .userPresence)
+    }
 
-        store.promptResult = .cancelled
+    func testCancelledOrFailedFaceIDLeaveTheLibraryLocked() async throws {
+        try await createAndConfirm(makeState())
+
+        keychain.failNextRead(with: .cancelled)
         let cancelled = makeState()
         await cancelled.unlock()
         XCTAssertEqual(cancelled.phase, .locked)
         XCTAssertNil(cancelled.errorMessage, "cancelling isn't an error")
         XCTAssertTrue(cancelled.client is LockedCoreClient)
 
-        store.promptResult = .authenticationFailed
+        keychain.failNextRead(with: .authenticationFailed)
         let failed = makeState()
         await failed.unlock()
         XCTAssertEqual(failed.phase, .locked)
         XCTAssertNotNil(failed.errorMessage)
         XCTAssertTrue(failed.client is LockedCoreClient)
+
+        keychain.failNextRead(with: .notAvailableNow)
+        let early = makeState()
+        await early.unlock()
+        XCTAssertEqual(early.phase, .locked, "a locked device isn't a missing key")
+        XCTAssertNotNil(early.errorMessage)
     }
 
-    func testSyncedKeyNeedsUserPresenceAndRestoresTheDeviceCopy() async throws {
-        _ = try await createAndConfirm(makeState())
-        store.dropDeviceCopy(vaultId: try vaultId())
-
-        let denied = makeState(presence: .cancelled)
-        XCTAssertEqual(denied.phase, .locked)
-        await denied.unlock()
-        XCTAssertEqual(denied.phase, .locked)
-        XCTAssertFalse(store.hasDeviceKey(vaultId: try vaultId()))
-
-        let allowed = makeState()
-        await allowed.unlock()
-        XCTAssertEqual(allowed.phase, .unlocked)
-        XCTAssertTrue(store.hasDeviceKey(vaultId: try vaultId()), "device copy re-created")
+    func testTheLibraryFolderIsLeftOutOfDeviceBackups() async throws {
+        try await createAndConfirm(makeState())
+        let folder = location.folder(for: try libraryId())
+        guard case .inspected(let items) = FileProtector().inspect(folder) else {
+            return XCTFail("the folder can't be read")
+        }
+        XCTAssertFalse(items.isEmpty)
+        XCTAssertTrue(items.values.allSatisfy(\.excludedFromBackup), "D2")
     }
 
-    func testWithoutAKeyTheRecoveryCodeOpensTheVault() async throws {
-        let code = try await createAndConfirm(makeState())
-        store.delete(vaultId: try vaultId())
-
+    func testLockReturnsToTheLockScreenWithoutAutoPrompt() async throws {
         let state = makeState()
-        XCTAssertEqual(state.phase, .recover)
-        await state.recover(code: "AAAAA-AAAAA-AAAAA-AAAAA-AAAAAA")
-        XCTAssertEqual(state.phase, .recover)
-        XCTAssertNotNil(state.errorMessage)
-
-        await state.recover(code: code.lowercased())
-        XCTAssertEqual(state.phase, .unlocked)
-        XCTAssertTrue(store.hasDeviceKey(vaultId: try vaultId()))
+        try await createAndConfirm(state)
+        state.lock()
+        XCTAssertEqual(state.phase, .locked)
+        XCTAssertTrue(state.didExplicitlyLock)
+        XCTAssertTrue(state.client is LockedCoreClient)
     }
+
+    func testAnUnsignedBuildSaysItCantKeepKeys() {
+        let unsigned = LibraryKeyStore(keychain: keychain, accessGroup: "com.kafkade.brega")
+        XCTAssertFalse(unsigned.canKeepKeys)
+        XCTAssertEqual(makeState(keys: unsigned).phase, .keysUnavailable)
+    }
+
+    // MARK: - Recovery code
 
     func testQuittingBeforeConfirmingIssuesANewCode() async throws {
         let first = makeState()
         await first.createVault()
         let unconfirmed = try XCTUnwrap(first.pendingRecoveryCode)
+        first.lock() // as quitting does: the library lets go of its lease
 
         let relaunch = makeState()
         await relaunch.unlock()
@@ -144,12 +203,12 @@ final class UnlockFlowTests: XCTestCase {
         XCTAssertNotEqual(relaunch.phase, .unlocked)
         _ = await relaunch.confirmRecoveryCode(typed: RecoveryCodeConfirmation.expectedGroup(of: fresh))
         XCTAssertEqual(relaunch.phase, .unlocked)
-
         relaunch.lock()
-        store.delete(vaultId: try vaultId())
-        let old = makeState()
-        await old.recover(code: unconfirmed)
-        XCTAssertEqual(old.phase, .recover, "the code that was never confirmed is retired")
+
+        let retired = try await codeOpensTheVault(unconfirmed)
+        XCTAssertFalse(retired, "the code that was never confirmed is retired")
+        let current = try await codeOpensTheVault(fresh)
+        XCTAssertTrue(current)
     }
 
     func testResetRecoveryCodeRetiresTheOldOne() async throws {
@@ -162,18 +221,14 @@ final class UnlockFlowTests: XCTestCase {
         XCTAssertEqual(state.phase, .unlocked)
         state.lock()
 
-        store.delete(vaultId: try vaultId())
-        let other = makeState()
-        await other.recover(code: old)
-        XCTAssertEqual(other.phase, .recover)
-        await other.recover(code: new)
-        XCTAssertEqual(other.phase, .unlocked)
+        let oldWorks = try await codeOpensTheVault(old)
+        XCTAssertFalse(oldWorks)
+        let newWorks = try await codeOpensTheVault(new)
+        XCTAssertTrue(newWorks)
     }
 
     /// Spec 002 (FR-005, FR-006, SC-003): the app holds a code only while it
-    /// is shown and never writes it down. A fresh code after an unconfirmed
-    /// one is covered by `testQuittingBeforeConfirmingIssuesANewCode` and
-    /// `testRecoveringWhileACodeIsUnconfirmedIssuesANewOne`.
+    /// is shown and never writes it down.
     func testTheCodeIsReleasedAndNeverWrittenDown() async throws {
         let state = makeState()
         let first = try await createAndConfirm(state)
@@ -197,7 +252,7 @@ final class UnlockFlowTests: XCTestCase {
             searched += 1
             XCTAssertFalse(holdsACode(try Data(contentsOf: url)), "\(url.lastPathComponent) holds a code")
         }
-        XCTAssertGreaterThan(searched, 0, "the vault's files were searched")
+        XCTAssertGreaterThan(searched, 0, "the library's files were searched")
 
         for (key, value) in defaults.dictionaryRepresentation() {
             let bytes = (value as? Data) ?? Data(String(describing: value).utf8)
@@ -205,112 +260,115 @@ final class UnlockFlowTests: XCTestCase {
         }
     }
 
-    func testLockReturnsToTheLockScreenWithoutAutoPrompt() async throws {
+    // MARK: - A library that can't be opened (User Stories 2 and 3)
+
+    func testAMissingKeyWaitsAndChangesNothing() async throws {
+        try await createAndConfirm(makeState())
+        let id = try libraryId()
+        let key = try key()
+        keys.delete(id)
+        let before = try snapshot()
+
         let state = makeState()
-        _ = try await createAndConfirm(state)
-        state.lock()
+        XCTAssertEqual(state.phase, .waitingForKey)
+        await state.unlock()
+        state.tryAgain()
+        XCTAssertEqual(state.phase, .waitingForKey)
+        XCTAssertEqual(try snapshot(), before, "no file changed")
+        XCTAssertEqual(location.currentLibrary(), id, "the pointer is kept")
+
+        // The key comes back: trying again unlocks as before.
+        try keys.save(key, for: id)
+        state.tryAgain()
         XCTAssertEqual(state.phase, .locked)
-        XCTAssertTrue(state.didExplicitlyLock)
-        XCTAssertTrue(state.client is LockedCoreClient)
+        await state.unlock()
+        XCTAssertEqual(state.phase, .unlocked)
     }
 
-    func testUnsignedBuildStillShowsTheCodeAndWarns() async throws {
-        let failing = FailingKeyStore()
-        let state = AppState(
-            vaultPath: path, keyStore: failing,
-            presence: FixedUserPresenceCheck(), defaults: defaults
+    func testAnotherKeyIsRefusedAndNothingChanges() async throws {
+        try await createAndConfirm(makeState())
+        let id = try libraryId()
+        _ = keychain.save(
+            Data(repeating: 7, count: 32), as: try XCTUnwrap(keys.item(for: id)), replacing: true
         )
-        await state.createVault()
-        XCTAssertNotNil(state.pendingRecoveryCode)
-        XCTAssertTrue(state.keyNotStored)
-    }
-
-    func testAFailedOpenKeepsStoredKeysUntilARecoveryCodeWorks() async throws {
-        let code = try await createAndConfirm(makeState())
-        let id = try vaultId()
-        let good = try store.loadSyncedKey(vaultId: id)
-        store.setDeviceKey(Data(repeating: 7, count: 32), vaultId: id)
+        let before = try snapshot()
 
         let state = makeState()
         await state.unlock()
-        XCTAssertEqual(state.phase, .recover)
-        XCTAssertTrue(store.hasDeviceKey(vaultId: id), "not deleted on a failed open")
-        XCTAssertEqual(try store.loadSyncedKey(vaultId: id), good, "iCloud copy untouched")
+        XCTAssertEqual(state.phase, .refused(.wrongKey))
+        XCTAssertEqual(try snapshot(), before, "no file changed")
+        XCTAssertEqual(keys.exists(id), .exists, "the key is kept")
+        XCTAssertEqual(location.currentLibrary(), id, "the pointer is kept")
 
-        await state.recover(code: code)
-        XCTAssertEqual(state.phase, .unlocked)
-        XCTAssertEqual(try store.loadDeviceKey(vaultId: id, reason: ""), good)
+        state.refreshPhase()
+        XCTAssertEqual(state.phase, .refused(.wrongKey), "a refusal stays until trying again")
+        state.tryAgain()
+        XCTAssertEqual(state.phase, .locked)
     }
 
-    func testCreatingAnotherVaultDoesNotReplaceTheFirstVaultsKey() async throws {
-        _ = try await createAndConfirm(makeState())
-        let first = try vaultId()
+    func testADamagedLibraryIsRefusedAndNothingChanges() async throws {
+        try await createAndConfirm(makeState())
+        let db = location.folder(for: try libraryId()).appendingPathComponent("library.db")
+        var bytes = try Data(contentsOf: db)
+        for index in 100..<600 { bytes[index] ^= 0xff }
+        try bytes.write(to: db)
+        let before = try snapshot()
 
-        let otherPath = dir.appendingPathComponent("other.bregavault").path
-        let other = AppState(
-            vaultPath: otherPath, keyStore: store,
-            presence: FixedUserPresenceCheck(), defaults: defaults
-        )
-        await other.createVault()
-        let second = try XCTUnwrap(other.vaultId)
-        XCTAssertNotEqual(first, second)
-        XCTAssertEqual(store.syncedVaultIds, [first, second])
+        let state = makeState()
+        await state.unlock()
+        XCTAssertEqual(state.phase, .refused(.damaged))
+        XCTAssertEqual(try snapshot(), before)
     }
 
-    func testASecondDeviceUnlockingWithTheSyncedKeyKeepsTheSavedCode() async throws {
-        let code = try await createAndConfirm(makeState())
-        let id = try vaultId()
-        // Second device: same vault and iCloud key, its own settings, no
-        // device copy yet.
-        store.dropDeviceCopy(vaultId: id)
-        let device2 = AppState(
-            vaultPath: path, keyStore: store, presence: FixedUserPresenceCheck(),
-            defaults: UserDefaults(suiteName: "brega-tests-\(UUID().uuidString)")!
-        )
-        await device2.unlock()
-        XCTAssertEqual(device2.phase, .unlocked)
-        XCTAssertNil(device2.pendingRecoveryCode, "no new code on the second device")
-        device2.lock()
-
-        store.delete(vaultId: id)
-        let check = makeState()
-        await check.recover(code: code)
-        XCTAssertEqual(check.phase, .unlocked, "the saved code still works")
-    }
-
-    func testRecoveringWhileACodeIsUnconfirmedIssuesANewOne() async throws {
+    func testALibraryInUseIsBusy() async throws {
         let first = makeState()
-        await first.createVault()
-        let unconfirmed = try XCTUnwrap(first.pendingRecoveryCode)
+        try await createAndConfirm(first)
+        let before = try snapshot()
+        let second = makeState()
+        await second.unlock()
+        XCTAssertEqual(second.phase, .refused(.busy))
+        XCTAssertNil(LibraryRefusal.busy.keptNote, "busy passes on its own")
+        XCTAssertEqual(try snapshot(), before)
+    }
+
+    func testAPointerToAMissingLibraryStartsAtWelcome() async throws {
+        // As on a device restored from a backup without its library (D2).
+        let state = makeState()
+        try await createAndConfirm(state)
+        state.lock()
+        let id = try libraryId()
+        try FileManager.default.removeItem(at: location.folder(for: id))
 
         let relaunch = makeState()
-        await relaunch.recover(code: unconfirmed)
-        let fresh = try XCTUnwrap(relaunch.pendingRecoveryCode)
-        XCTAssertNotEqual(fresh, unconfirmed)
-        XCTAssertNotEqual(relaunch.phase, .unlocked)
+        XCTAssertEqual(relaunch.phase, .welcome)
+        XCTAssertNil(location.currentLibrary(), "the stale pointer is removed")
+        XCTAssertEqual(keys.exists(id), .exists, "the key is only removed once another library is made")
+
+        try await createAndConfirm(relaunch)
+        XCTAssertEqual(keys.exists(id), .missing, "a key without a library is forgotten then")
     }
 
-    func testWithoutAStoredKeyTheCodeIsNeverRotated() async throws {
-        let keyless = FailingKeyStore()
-        let first = AppState(
-            vaultPath: path, keyStore: keyless,
-            presence: FixedUserPresenceCheck(), defaults: defaults
-        )
-        await first.createVault()
-        let code = try XCTUnwrap(first.pendingRecoveryCode)
+    func testAnEarlierBuildsVaultIsRefusedAndLeftAlone() async throws {
+        let old = location.earlierBuildPackage
+        try FileManager.default.createDirectory(at: old, withIntermediateDirectories: true)
+        try Data("header".utf8).write(to: old.appendingPathComponent("header"))
+        try Data("vault".utf8).write(to: old.appendingPathComponent("vault.db"))
+        store.setSyncedKey(Data(repeating: 1, count: 32), vaultId: "old")
+        let before = try snapshot()
 
-        // Quit before confirming; reopen with the code.
-        let relaunch = AppState(
-            vaultPath: path, keyStore: keyless,
-            presence: FixedUserPresenceCheck(), defaults: defaults
-        )
-        XCTAssertEqual(relaunch.phase, .recover)
-        await relaunch.recover(code: code)
-        XCTAssertEqual(relaunch.phase, .unlocked)
-        XCTAssertNil(relaunch.pendingRecoveryCode, "not rotated without a stored key")
-        XCTAssertFalse(relaunch.hasStoredKey)
-        await relaunch.resetRecoveryCode()
-        XCTAssertNil(relaunch.pendingRecoveryCode, "reset refused without a stored key")
+        let state = makeState()
+        XCTAssertEqual(state.phase, .refused(.earlierBuild))
+        state.tryAgain()
+        XCTAssertEqual(state.phase, .refused(.earlierBuild))
+        await state.createVault()
+        XCTAssertNil(state.pendingRecoveryCode, "nothing is created beside it")
+        XCTAssertEqual(try snapshot(), before, "left as it is")
+        XCTAssertTrue(store.hasSyncedKey(vaultId: "old"), "its keys are kept")
+    }
+
+    func testEveryRefusalHasItsOwnMessage() {
+        let messages = Set(LibraryRefusal.allCases.map(\.message))
+        XCTAssertEqual(messages.count, LibraryRefusal.allCases.count)
     }
 }
 
@@ -324,16 +382,4 @@ final class RecoveryCodeConfirmationTests: XCTestCase {
         XCTAssertFalse(RecoveryCodeConfirmation.matches(code: code, typed: "STVWX"))
         XCTAssertFalse(RecoveryCodeConfirmation.matches(code: code, typed: ""))
     }
-}
-
-/// A key store that refuses every write, like an unsigned build.
-private struct FailingKeyStore: VaultKeyStore {
-    func save(_ key: Data, vaultId: String) throws -> Bool { throw VaultKeyError.unavailable(-34018) }
-    func saveDeviceCopy(_ key: Data, vaultId: String) throws { throw VaultKeyError.unavailable(-34018) }
-    func hasDeviceKey(vaultId: String) -> Bool { false }
-    func hasSyncedKey(vaultId: String) -> Bool { false }
-    func loadDeviceKey(vaultId: String, reason: String) throws -> Data { throw VaultKeyError.notFound }
-    func loadSyncedKey(vaultId: String) throws -> Data { throw VaultKeyError.notFound }
-    func delete(vaultId: String) {}
-    func listSyncedVaultIds() -> [String] { [] }
 }

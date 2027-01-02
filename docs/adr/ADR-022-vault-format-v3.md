@@ -21,6 +21,15 @@
 > vaults aren't carried over. Storage and keys move in kafkade-core's Phase 1;
 > until then the code described below stays as it is.
 >
+> **2027-01-01, Phase 1 landed for the app**
+> ([spec 003](../../specs/003-shared-store-keys/spec.md)): the app's data is a
+> library in kafkade-core's shared store, keyed by a random key made on the
+> device and kept only in its Keychain. §1's package and §2's database key no
+> longer apply to the app; the dormant crates still use them. Until backups
+> and sync move (Phases 2 and 3), the vault key and the v3 header live inside
+> the encrypted library, and §2's recovery slot and §4's synced Keychain item
+> serve joining and backups only.
+>
 > Implements [ADR-021](ADR-021-iphone-mac-first-product-direction.md) D-01
 > (brega labels) and D-14 (SQLCipher), and requirements N-02 and N-03 in
 > [release-v1.md](../release-v1.md). Amends

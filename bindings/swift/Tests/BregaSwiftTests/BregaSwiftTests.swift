@@ -410,10 +410,17 @@ final class BregaSwiftTests: XCTestCase {
         XCTAssertEqual(week.today, "2026-03-04")
     }
 
-    // MARK: - Vault v3 lifecycle
+    // MARK: - This device's library (spec 003)
 
-    func testBackupRestoresOnANewDevice() async throws {
-        let created = try await BregaWorkspace.createVault(path: makeVaultPath(), deviceLabel: "iPhone")
+    /// A throwaway library folder and a new key for it.
+    private func makeLibrary() async throws -> (folder: String, key: Data) {
+        let folder = try makeVaultPath() + "-library"
+        return (folder, try await BregaWorkspace.newLibraryKey())
+    }
+
+    func testBackupRestoresIntoANewLibrary() async throws {
+        let a = try await makeLibrary()
+        let created = try await BregaWorkspace.createLibrary(folder: a.folder, key: a.key, deviceLabel: "iPhone")
         _ = try await created.workspace.addTask(
             BregaNewTask(
                 title: "Kept", notes: nil, status: nil, projectId: nil, areaId: nil,
@@ -428,56 +435,62 @@ final class BregaSwiftTests: XCTestCase {
         let summary = try await BregaWorkspace.backupSummary(path: file)
         XCTAssertEqual(summary.vaultId, written.vaultId)
 
-        let restored = try await BregaWorkspace.restoreBackup(
-            from: file, to: try makeVaultPath(), recoveryCode: created.recoveryCode
+        let b = try await makeLibrary()
+        let restored = try await BregaWorkspace.restoreLibraryBackup(
+            from: file, folder: b.folder, key: b.key, recoveryCode: created.recoveryCode
         )
         let tasks = try await restored.workspace.listTasks()
         XCTAssertEqual(tasks.map(\.title), ["Kept"])
         XCTAssertEqual(restored.vaultKey, created.vaultKey)
     }
 
-    func testCreateOpenWithKeyAndRecover() async throws {
-        let path = try makeVaultPath()
-        let created = try await BregaWorkspace.createVault(path: path, deviceLabel: "iPhone")
+    func testCreateOpenAndRefuseAnotherKey() async throws {
+        let a = try await makeLibrary()
+        let status = try await BregaWorkspace.libraryStatus(folder: a.folder)
+        XCTAssertEqual(status, .absent)
+        let created = try await BregaWorkspace.createLibrary(folder: a.folder, key: a.key, deviceLabel: "iPhone")
         XCTAssertEqual(created.vaultKey.count, 32)
+        XCTAssertNotEqual(created.vaultKey, a.key)
         XCTAssertEqual(created.recoveryCode.count, 30)
         try await created.workspace.lock()
 
-        let reopened = try await BregaWorkspace.open(path: path, vaultKey: created.vaultKey)
+        let reopened = try await BregaWorkspace.openLibrary(folder: a.folder, key: a.key)
         let tasks = try await reopened.listTasks()
         XCTAssertTrue(tasks.isEmpty)
         try await reopened.lock()
 
-        let recovered = try await BregaWorkspace.recover(path: path, recoveryCode: created.recoveryCode)
-        XCTAssertEqual(recovered.vaultKey, created.vaultKey)
-
         do {
-            _ = try await BregaWorkspace.open(path: path, vaultKey: Data(repeating: 7, count: 32))
-            XCTFail("a wrong key must not open the vault")
-        } catch BregaError.InvalidCredentials {
+            _ = try await BregaWorkspace.openLibrary(folder: a.folder, key: Data(repeating: 7, count: 32))
+            XCTFail("another key must not open the library")
+        } catch BregaError.Refused(let reason) {
+            XCTAssertEqual(reason, .wrongKey)
         }
     }
 
     func testJoinFromSealedHeadersWithKeyOrCode() async throws {
-        let created = try await BregaWorkspace.createVault(path: makeVaultPath(), deviceLabel: "iPhone")
+        let a = try await makeLibrary()
+        let created = try await BregaWorkspace.createLibrary(folder: a.folder, key: a.key, deviceLabel: "iPhone")
         let sealed = try await created.workspace.sealICloudHeaders(recoveryCode: created.recoveryCode)
 
-        let joined = try await BregaWorkspace.join(
-            path: try makeVaultPath(), sealedHeaderK: sealed.key, vaultKey: created.vaultKey
+        let b = try await makeLibrary()
+        let joined = try await BregaWorkspace.joinLibrary(
+            folder: b.folder, key: b.key, sealedHeaderK: sealed.key, vaultKey: created.vaultKey
         )
         let tagA = try await created.workspace.vaultTag()
         let tagB = try await joined.vaultTag()
         XCTAssertEqual(tagA, tagB)
         XCTAssertEqual(tagA.count, 16)
 
-        let recovered = try await BregaWorkspace.join(
-            path: try makeVaultPath(), sealedHeaderR: sealed.recovery, recoveryCode: created.recoveryCode
+        let c = try await makeLibrary()
+        let recovered = try await BregaWorkspace.joinLibrary(
+            folder: c.folder, key: c.key, sealedHeaderR: sealed.recovery, recoveryCode: created.recoveryCode
         )
         XCTAssertEqual(recovered.vaultKey, created.vaultKey)
 
         do {
-            _ = try await BregaWorkspace.join(
-                path: try makeVaultPath(), sealedHeaderK: sealed.key,
+            let d = try await makeLibrary()
+            _ = try await BregaWorkspace.joinLibrary(
+                folder: d.folder, key: d.key, sealedHeaderK: sealed.key,
                 vaultKey: Data(repeating: 7, count: 32)
             )
             XCTFail("a wrong key must not join")

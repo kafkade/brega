@@ -155,56 +155,58 @@ public final class BregaWorkspace: @unchecked Sendable {
         return BregaWorkspace(handle: handle, path: path)
     }
 
-    /// Create a new vault package at `path` the app way: a fresh Vault Key
-    /// and recovery code, no password.
+    // MARK: - This device's library (spec 003)
+
+    /// A new random 16-byte library id.
+    public static func newLibraryId() async throws -> Data {
+        try await performStatic { try BregaFFI.newLibraryId() }
+    }
+
+    /// A new random 32-byte library key. Save it in the Keychain before
+    /// creating the library; Rust keeps no copy.
+    public static func newLibraryKey() async throws -> Data {
+        try await performStatic { try BregaFFI.newLibraryKey() }
+    }
+
+    /// What `folder` holds, read without a key. An earlier build's vault at
+    /// `oldPackage` comes first.
+    public static func libraryStatus(folder: String, oldPackage: String? = nil) async throws -> BregaLibraryStatus {
+        try await performStatic { try BregaFFI.libraryStatus(folder: folder, oldPackage: oldPackage) }
+    }
+
+    /// Create a library in `folder` with `key`, which is already in the
+    /// Keychain. Refuses (``BregaError/Refused(reason:)``) if a library is
+    /// already there.
     ///
-    /// The code comes from a one-time call on the new workspace rather than
-    /// from the creation result, so the core leaves no unwiped copy of it
-    /// (spec 002).
+    /// The recovery code comes from a one-time call on the new workspace
+    /// rather than from the creation result, so the core leaves no unwiped
+    /// copy of it (spec 002).
     ///
-    /// - Returns: The open workspace, the 32-byte Vault Key to store in the
-    ///   Keychain, and the recovery code to show the user exactly once.
-    public static func createVault(
-        path: String,
+    /// - Returns: The open workspace, the Vault Key for the synced iCloud
+    ///   Keychain item (joining another device), and the recovery code to
+    ///   show the owner exactly once.
+    public static func createLibrary(
+        folder: String,
+        key: Data,
         deviceLabel: String? = nil
     ) async throws -> (workspace: BregaWorkspace, vaultKey: Data, recoveryCode: String) {
         let (result, code) = try await performStatic {
-            let created = try BregaFFI.createVault(path: path, deviceLabel: deviceLabel)
+            let created = try BregaFFI.createLibrary(folder: folder, key: key, deviceLabel: deviceLabel)
             guard let code = created.workspace.takeNewRecoveryCode() else {
-                throw BregaError.InvalidState(message: "the new vault's recovery code is missing")
+                throw BregaError.InvalidState(message: "the new library's recovery code is missing")
             }
             return (created, code)
         }
-        return (
-            BregaWorkspace(handle: result.workspace, path: path),
-            result.vaultKey,
-            code
-        )
+        return (BregaWorkspace(handle: result.workspace, path: folder), result.vaultKey, code)
     }
 
-    /// Read a vault's id and format from its header without unlocking it.
-    public static func vaultInfo(path: String) async throws -> BregaVaultInfo {
-        try await performStatic { try BregaFFI.vaultInfo(path: path) }
-    }
-
-    /// Open the vault at `path` with its Vault Key (read from the Keychain).
-    public static func open(path: String, vaultKey: Data) async throws -> BregaWorkspace {
-        let handle = try await performStatic {
-            try BregaFFI.openVaultWithKey(path: path, vaultKey: vaultKey)
-        }
-        return BregaWorkspace(handle: handle, path: path)
-    }
-
-    /// Open the vault at `path` with its recovery code (e.g. on a new
-    /// device), returning the Vault Key to store in this device's Keychain.
-    public static func recover(
-        path: String,
-        recoveryCode: String
-    ) async throws -> (workspace: BregaWorkspace, vaultKey: Data) {
-        let result = try await performStatic {
-            try BregaFFI.recoverVault(path: path, recoveryCode: recoveryCode)
-        }
-        return (BregaWorkspace(handle: result.workspace, path: path), result.vaultKey)
+    /// Open the library in `folder` with this device's key. Never creates,
+    /// resets or replaces anything: a library that can't be opened throws
+    /// ``BregaError/Refused(reason:)``, a missing one
+    /// ``BregaError/VaultNotFound``.
+    public static func openLibrary(folder: String, key: Data) async throws -> BregaWorkspace {
+        let handle = try await performStatic { try BregaFFI.openLibrary(folder: folder, key: key) }
+        return BregaWorkspace(handle: handle, path: folder)
     }
 
     // MARK: - iCloud vault (ADR-024)
@@ -217,37 +219,41 @@ public final class BregaWorkspace: @unchecked Sendable {
         }
     }
 
-    /// Join the vault in iCloud as a new device at `path` (which must not
-    /// exist) with the synced Vault Key. The vault starts empty and pushes
-    /// nothing until it has pulled the whole feed.
-    public static func join(
-        path: String,
+    /// Join the vault in iCloud as a new library in `folder`, with this
+    /// device's new library `key` and the synced Vault Key. The library
+    /// starts empty and pushes nothing until it has pulled the whole feed.
+    public static func joinLibrary(
+        folder: String,
+        key: Data,
         sealedHeaderK: Data,
         vaultKey: Data,
         deviceLabel: String? = nil
     ) async throws -> BregaWorkspace {
         let handle = try await performStatic {
-            try BregaFFI.joinVaultWithKey(
-                path: path, sealedHeaderK: sealedHeaderK, vaultKey: vaultKey, deviceLabel: deviceLabel
+            try BregaFFI.joinLibraryWithKey(
+                folder: folder, key: key, sealedHeaderK: sealedHeaderK, vaultKey: vaultKey,
+                deviceLabel: deviceLabel
             )
         }
-        return BregaWorkspace(handle: handle, path: path)
+        return BregaWorkspace(handle: handle, path: folder)
     }
 
-    /// Join the vault in iCloud at `path` with its recovery code (no synced
-    /// key), returning the Vault Key to store in this device's Keychain.
-    public static func join(
-        path: String,
+    /// Join the vault in iCloud as a new library in `folder` with its
+    /// recovery code, returning the Vault Key for the synced Keychain item.
+    public static func joinLibrary(
+        folder: String,
+        key: Data,
         sealedHeaderR: Data,
         recoveryCode: String,
         deviceLabel: String? = nil
     ) async throws -> (workspace: BregaWorkspace, vaultKey: Data) {
         let result = try await performStatic {
-            try BregaFFI.joinVaultWithCode(
-                path: path, sealedHeaderR: sealedHeaderR, recoveryCode: recoveryCode, deviceLabel: deviceLabel
+            try BregaFFI.joinLibraryWithCode(
+                folder: folder, key: key, sealedHeaderR: sealedHeaderR, recoveryCode: recoveryCode,
+                deviceLabel: deviceLabel
             )
         }
-        return (BregaWorkspace(handle: result.workspace, path: path), result.vaultKey)
+        return (BregaWorkspace(handle: result.workspace, path: folder), result.vaultKey)
     }
 
     /// Read a backup file's vault id and date without unlocking it (not
@@ -256,30 +262,38 @@ public final class BregaWorkspace: @unchecked Sendable {
         try await performStatic { try BregaFFI.backupSummary(backupPath: path) }
     }
 
-    /// Restore an encrypted backup as a new vault at `path` with the
-    /// recovery code current when it was made. Refuses if a vault exists.
-    public static func restoreBackup(
+    /// Restore an encrypted backup into a new library in `folder` with this
+    /// device's new library `key` and the recovery code current when the
+    /// backup was made. Returns the Vault Key for the synced Keychain item.
+    public static func restoreLibraryBackup(
         from backupPath: String,
-        to path: String,
+        folder: String,
+        key: Data,
         recoveryCode: String
     ) async throws -> (workspace: BregaWorkspace, vaultKey: Data) {
         let result = try await performStatic {
-            try BregaFFI.restoreBackup(backupPath: backupPath, vaultPath: path, recoveryCode: recoveryCode)
+            try BregaFFI.restoreLibraryBackup(
+                backupPath: backupPath, folder: folder, key: key, recoveryCode: recoveryCode
+            )
         }
-        return (BregaWorkspace(handle: result.workspace, path: path), result.vaultKey)
+        return (BregaWorkspace(handle: result.workspace, path: folder), result.vaultKey)
     }
 
-    /// Restore an encrypted backup with the Vault Key (e.g. from iCloud
-    /// Keychain); as ``restoreBackup(from:to:recoveryCode:)``.
-    public static func restoreBackup(
+    /// Restore an encrypted backup into a new library with the Vault Key
+    /// (e.g. from iCloud Keychain); as
+    /// ``restoreLibraryBackup(from:folder:key:recoveryCode:)``.
+    public static func restoreLibraryBackup(
         from backupPath: String,
-        to path: String,
+        folder: String,
+        key: Data,
         vaultKey: Data
-    ) async throws -> (workspace: BregaWorkspace, vaultKey: Data) {
-        let result = try await performStatic {
-            try BregaFFI.restoreBackupWithKey(backupPath: backupPath, vaultPath: path, vaultKey: vaultKey)
+    ) async throws -> BregaWorkspace {
+        let handle = try await performStatic {
+            try BregaFFI.restoreLibraryBackupWithKey(
+                backupPath: backupPath, folder: folder, key: key, vaultKey: vaultKey
+            )
         }
-        return (BregaWorkspace(handle: result.workspace, path: path), result.vaultKey)
+        return BregaWorkspace(handle: handle, path: folder)
     }
 
     /// Start the accepter side of a device-pairing handshake.

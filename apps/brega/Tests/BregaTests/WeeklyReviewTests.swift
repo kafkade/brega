@@ -23,7 +23,7 @@ final class WeeklyReviewTests: XCTestCase {
     /// signal; returns the client and the workspace under it.
     private func fixture() async throws -> (client: BregaCoreClient, workspace: BregaWorkspace) {
         let path = dir.appendingPathComponent("r.bregavault").path
-        let created = try await BregaWorkspace.createVault(path: path, deviceLabel: "test")
+        let created = try await createTestLibrary(path: path, deviceLabel: "test")
         let client = BregaCoreClient(workspace: created.workspace)
         let today = Day.today()
 

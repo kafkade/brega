@@ -2,26 +2,35 @@ import CryptoKit
 import SwiftUI
 import BregaSwift
 
-/// App-wide observable state: vault lifecycle (onboarding, unlock, recovery)
-/// and navigation.
+/// App-wide observable state: the library's lifecycle (onboarding, unlock,
+/// refusals) and navigation.
 ///
-/// Unlock model (ADR-022): the vault key lives in the Keychain
-/// (``VaultKeyStore``); the recovery code, shown once at creation, opens the
-/// vault on a device without the key. There is no password. Keychain items
-/// are named by vault id. One instance per scene; the Mac app has a single
-/// window so the lifecycle isn't duplicated.
+/// Unlock model (spec 003, ADR-025): this device's library is kafkade-core's
+/// shared store, keyed by a random key made on this device and kept only in
+/// its Keychain behind Face ID, Touch ID or the passcode
+/// (``LibraryKeyStore``). Opening never creates, resets or replaces a
+/// library: one that can't be opened is explained and kept. The recovery
+/// code, shown once at creation, opens the vault from iCloud or a backup,
+/// never this device's library. There is no password. One instance per
+/// scene; the Mac app has a single window so the lifecycle isn't duplicated.
 @Observable
 @MainActor
 final class AppState {
 
     /// Which lifecycle screen to show.
     enum Phase: Equatable, Sendable {
-        /// No vault yet: create one or recover an existing one.
+        /// No library yet: create one, open the vault from iCloud, or restore
+        /// a backup.
         case welcome
-        /// A vault and a key on this device (or in iCloud Keychain).
+        /// A library and its key on this device.
         case locked
-        /// A vault but no usable key here: enter the recovery code.
-        case recover
+        /// A library whose key isn't on this device (yet): nothing changes.
+        case waitingForKey
+        /// A library, or an earlier build's vault, that can't be opened, and
+        /// why. Kept as it is.
+        case refused(LibraryRefusal)
+        /// This build can't keep a key in the Keychain (no signing team).
+        case keysUnavailable
         /// Unlocked; the main UI.
         case unlocked
     }
@@ -34,11 +43,6 @@ final class AppState {
     /// A recovery code the user must confirm before continuing. While set,
     /// the recovery-code screen covers everything else.
     private(set) var pendingRecoveryCode: String?
-    /// Why the key could not be stored in the Keychain (e.g. an unsigned
-    /// build, or Touch ID not set up): the recovery code is then the only way
-    /// back in. `nil` when it was stored.
-    private(set) var keyNotStoredReason: String?
-    var keyNotStored: Bool { keyNotStoredReason != nil }
 
     /// The task editor sheet to show, if any.
     var taskEditor: TaskEditorRequest?
@@ -194,9 +198,15 @@ final class AppState {
     /// Workspace opened during creation, entered once the code is confirmed.
     private var pendingWorkspace: BregaWorkspace?
 
-    let vaultPath: String
-    /// The local vault's id (from its header), which names its Keychain items.
+    /// Where the library lives.
+    let location: LibraryLocation
+    /// The current library's id (from the pointer), which names its key.
+    private(set) var libraryId: Data?
+    /// The vault's id, once its library is open: it names the synced vault
+    /// key and this device's per-vault settings.
     private(set) var vaultId: String?
+    private let libraryKeys: LibraryKeyStore
+    /// The synced iCloud Keychain copy of the vault key, for joining.
     private let keyStore: any VaultKeyStore
     private let presence: any UserPresenceCheck
     private let defaults: UserDefaults
@@ -224,17 +234,18 @@ final class AppState {
 
     var hasSyncedKey: Bool { vaultId.map { keyStore.hasSyncedKey(vaultId: $0) } ?? false }
 
-    /// Whether this device stores the vault key. Without it the recovery code
-    /// is the only way in, so the app never rotates the code.
+    /// Whether this device has its library's key, so the recovery code can
+    /// be rotated.
     var hasStoredKey: Bool {
-        guard let id = vaultId else { return false }
-        return keyStore.hasDeviceKey(vaultId: id) || keyStore.hasSyncedKey(vaultId: id)
+        guard let id = libraryId else { return false }
+        return libraryKeys.exists(id) == .exists
     }
 
     // MARK: - Init
 
     init(
-        vaultPath: String = VaultLocation.vaultPath(),
+        location: LibraryLocation = LibraryLocation(),
+        libraryKeys: LibraryKeyStore = .system(),
         keyStore: any VaultKeyStore = KeychainVaultKeyStore(),
         presence: any UserPresenceCheck = SystemUserPresenceCheck(),
         defaults: UserDefaults = .standard,
@@ -243,7 +254,8 @@ final class AppState {
         syncDatabase: (any SyncDatabase)? = nil,
         syncDebounce: Duration = .seconds(2)
     ) {
-        self.vaultPath = vaultPath
+        self.location = location
+        self.libraryKeys = libraryKeys
         self.keyStore = keyStore
         self.presence = presence
         self.defaults = defaults
@@ -253,8 +265,6 @@ final class AppState {
         let transport = syncTransport ?? syncDatabase.map { CloudKitSyncTransport(database: $0) }
         self.syncTransport = transport
         self.sync = transport.map { SyncCoordinator(transport: $0, debounce: syncDebounce) }
-        // A join that didn't finish never became the vault (FR-005).
-        try? FileManager.default.removeItem(atPath: joiningPath)
         refreshPhase()
         sync?.onRemoteChanges = { [weak self] in await self?.remoteDataDidChange() }
         if directory != nil {
@@ -264,23 +274,42 @@ final class AppState {
         }
     }
 
-    /// Build the state for this launch. `-uiTesting` uses an in-memory key
-    /// store and a fresh vault location.
+    /// Build the state for this launch. `-uiTesting` uses an in-memory
+    /// Keychain and a fresh location; `-uiTestingRefusal <reason>` (debug
+    /// builds) starts on that refusal.
     static func forLaunch() -> AppState {
-        guard ProcessInfo.processInfo.arguments.contains("-uiTesting") else {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard arguments.contains("-uiTesting") else {
             return AppState()
         }
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("brega-ui-\(UUID().uuidString)", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return AppState(
-            vaultPath: dir.appendingPathComponent("ui.bregavault").path,
+        let state = AppState(
+            location: LibraryLocation(root: dir),
+            libraryKeys: .inMemory(),
             keyStore: InMemoryVaultKeyStore(),
             presence: FixedUserPresenceCheck(),
             defaults: UserDefaults(suiteName: "brega-ui-\(UUID().uuidString)") ?? .standard,
             alertCenter: SilentFocusAlertCenter(),
             syncDatabase: Self.uiTestingSyncDatabase()
         )
+        #if DEBUG
+        if let index = arguments.firstIndex(of: "-uiTestingRefusal"), index + 1 < arguments.count {
+            if arguments[index + 1] == "waiting" {
+                // A library here whose key isn't: the launch decision finds it.
+                let id = Data(repeating: 0xa5, count: 16)
+                let folder = state.location.folder(for: id)
+                try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                FileManager.default.createFile(atPath: folder.appendingPathComponent("library.db").path, contents: Data())
+                try? state.location.setCurrentLibrary(id)
+                state.refreshPhase()
+            } else {
+                state.phase = .refused(LibraryRefusal(rawValue: arguments[index + 1]) ?? .damaged)
+            }
+        }
+        #endif
+        return state
     }
 
     /// `-uiTestingICloud`: an empty in-memory iCloud zone (debug builds).
@@ -292,28 +321,56 @@ final class AppState {
         #endif
     }
 
-    private var vaultExists: Bool {
-        FileManager.default.fileExists(atPath: vaultPath)
+    /// Recompute the lifecycle phase from what is on disk and in the
+    /// Keychain. A refusal stays until the owner tries again.
+    func refreshPhase() {
+        guard phase != .unlocked, pendingRecoveryCode == nil, !isBusy else { return }
+        if case .refused = phase { return }
+        decideLaunch()
     }
 
-    /// Recompute the lifecycle phase from what is on disk and in the Keychain.
-    func refreshPhase() {
-        guard phase != .unlocked, pendingRecoveryCode == nil else { return }
-        guard vaultExists else {
-            vaultId = nil
+    /// Look again after a refusal or while waiting for the key.
+    func tryAgain() {
+        guard !isBusy else { return }
+        errorMessage = nil
+        didAttemptAutoUnlock = false
+        decideLaunch()
+    }
+
+    /// The launch decision (data-model.md, "App states"). Reads names and
+    /// Keychain items only; never creates, changes or deletes anything but a
+    /// pointer to a folder with no library in it (plan Revision 1).
+    private func decideLaunch() {
+        guard libraryKeys.canKeepKeys else {
+            libraryId = nil
+            phase = .keysUnavailable
+            return
+        }
+        if FileManager.default.fileExists(atPath: location.earlierBuildPackage.path) {
+            libraryId = nil
+            phase = .refused(.earlierBuild)
+            return
+        }
+        guard let id = location.currentLibrary() else {
+            libraryId = nil
             phase = .welcome
             return
         }
-        do {
-            let id = try vaultInfo(path: vaultPath).vaultId
-            vaultId = id
-            phase = keyStore.hasDeviceKey(vaultId: id) || keyStore.hasSyncedKey(vaultId: id)
-                ? .locked : .recover
-        } catch {
-            vaultId = nil
-            phase = .recover
-            errorMessage = Self.describe(error)
+        switch try? libraryStatus(folder: location.folder(for: id).path, oldPackage: nil) {
+        case .absent?, .leftoversOnly?:
+            // A device restored from a backup without its library (D2), or
+            // files removed outside brega: no library here.
+            location.clearCurrentLibrary()
+            libraryId = nil
+            phase = .welcome
+            return
+        default:
+            break
         }
+        libraryId = id
+        // A Keychain that can't answer now (device locked) isn't a missing
+        // key: unlocking reads it again.
+        phase = libraryKeys.exists(id) == .missing ? .waitingForKey : .locked
     }
 
     // MARK: - Create
@@ -325,24 +382,58 @@ final class AppState {
         return iCloudCheck != .empty
     }
 
-    /// Create a new vault, store its key, and show the recovery code. With
-    /// iCloud, refuses unless iCloud holds no vault or the owner confirmed.
+    /// Create a new library with a key made for it on this device, and show
+    /// the recovery code. With iCloud, refuses unless iCloud holds no vault
+    /// or the owner confirmed.
     func createVault(confirmed: Bool = false) async {
+        guard phase == .welcome else { return }
         guard confirmed || !createNeedsConfirmation else {
             errorMessage = "Check iCloud for your vault first, or confirm creating a new one."
             return
         }
         await run {
-            let created = try await BregaWorkspace.createVault(
-                path: vaultPath, deviceLabel: Self.deviceLabel
+            let (id, key) = try await newLibraryKey()
+            let folder = location.folder(for: id)
+            let created = try await BregaWorkspace.createLibrary(
+                folder: folder.path, key: key, deviceLabel: Self.deviceLabel
             )
-            let id = try await BregaWorkspace.vaultInfo(path: vaultPath).vaultId
-            vaultId = id
-            storeKey(created.vaultKey, vaultId: id)
+            try await adopt(created.workspace, id: id, folder: folder, vaultKey: created.vaultKey)
             recoveryPending = true
             await sealForICloud(created.workspace, code: created.recoveryCode)
             pendingWorkspace = created.workspace
             pendingRecoveryCode = created.recoveryCode
+        }
+    }
+
+    /// A new library id and its key, saved in the Keychain before anything
+    /// is created, so a library never exists without its key.
+    private func newLibraryKey() async throws -> (id: Data, key: Data) {
+        let id = try await BregaWorkspace.newLibraryId()
+        let key = try await BregaWorkspace.newLibraryKey()
+        try libraryKeys.save(key, for: id)
+        return (id, key)
+    }
+
+    /// A library just created, joined or restored becomes this device's:
+    /// protected and out of device backups, pointed at (last), and its vault
+    /// key kept in iCloud Keychain for joining.
+    private func adopt(_ ws: BregaWorkspace, id: Data, folder: URL, vaultKey: Data) async throws {
+        location.protect(folder)
+        try location.setCurrentLibrary(id)
+        libraryId = id
+        let vault = try await ws.syncDeviceInfo().vaultId
+        vaultId = vault
+        keyStore.save(vaultKey, vaultId: vault)
+        forgetKeysWithoutLibraries(except: id)
+    }
+
+    /// Delete this device's keys for libraries whose folder has none of a
+    /// library's files (removed outside brega, or never made).
+    private func forgetKeysWithoutLibraries(except current: Data) {
+        for id in libraryKeys.libraries() ?? [] where id != current {
+            if (try? libraryStatus(folder: location.folder(for: id).path, oldPackage: nil)) == .absent {
+                libraryKeys.delete(id)
+            }
         }
     }
 
@@ -381,62 +472,41 @@ final class AppState {
 
     // MARK: - Unlock
 
-    /// Unlock with the key on this device (biometric / password prompt), or
-    /// with the iCloud-synced key after a user-presence check. Cancelling
-    /// leaves the vault locked. Stored keys are never deleted here.
+    /// Unlock with this device's key (Face ID, Touch ID or passcode prompt).
+    /// Cancelling leaves the library locked; a library that can't be opened
+    /// is refused and kept. Keys are never deleted here.
     func unlock() async {
         guard !isBusy else { return }
-        guard let id = vaultId else {
+        guard let id = libraryId else {
             refreshPhase()
             return
         }
         isBusy = true
         errorMessage = nil
         defer { isBusy = false }
-        do {
-            var fromSynced = false
-            let key: Data
+        switch libraryKeys.read(id, prompt: "Unlock your brega vault") {
+        case .found(let key):
             do {
-                guard keyStore.hasDeviceKey(vaultId: id) else { throw VaultKeyError.notFound }
-                key = try keyStore.loadDeviceKey(vaultId: id, reason: "Unlock your brega vault")
-            } catch VaultKeyError.notFound {
-                guard keyStore.hasSyncedKey(vaultId: id) else { throw VaultKeyError.notFound }
-                try await presence.authenticate(reason: "Unlock your brega vault")
-                key = try keyStore.loadSyncedKey(vaultId: id)
-                fromSynced = true
+                let ws = try await BregaWorkspace.openLibrary(folder: location.folder(for: id).path, key: key)
+                vaultId = try await ws.syncDeviceInfo().vaultId
+                await afterOpen(ws)
+            } catch BregaError.Refused(let reason) {
+                phase = .refused(LibraryRefusal(reason))
+            } catch BregaError.VaultNotFound {
+                decideLaunch()
+            } catch {
+                errorMessage = Self.describe(error)
             }
-            let ws = try await BregaWorkspace.open(path: vaultPath, vaultKey: key)
-            if fromSynced {
-                // It opened this vault: keep a biometric-gated copy for
-                // everyday unlock on this device.
-                try? keyStore.saveDeviceCopy(key, vaultId: id)
-            }
-            await afterOpen(ws)
-        } catch VaultKeyError.cancelled {
-            // Stay locked without an error.
-        } catch VaultKeyError.notFound {
-            phase = .recover
-            errorMessage = "This device doesn't have the vault key. Enter your recovery code."
-        } catch let error as BregaError where error == .InvalidCredentials {
-            phase = .recover
-            errorMessage = "The stored key didn't open this vault. Enter your recovery code."
-        } catch {
-            errorMessage = Self.describe(error)
-        }
-    }
-
-    // MARK: - Recover
-
-    /// Open the vault with its recovery code and store its key on this device.
-    func recover(code: String) async {
-        await run {
-            let recovered = try await BregaWorkspace.recover(path: vaultPath, recoveryCode: code)
-            let id = try await BregaWorkspace.vaultInfo(path: vaultPath).vaultId
-            vaultId = id
-            // The code opened the vault, so this key is right: replace any
-            // stored copies.
-            storeKey(recovered.vaultKey, vaultId: id)
-            await afterOpen(recovered.workspace)
+        case .missing, .noLongerUsable:
+            phase = .waitingForKey
+        case .cancelled:
+            break
+        case .notAvailableNow:
+            errorMessage = "Unlock this device, then try again."
+        case .authenticationFailed:
+            errorMessage = "Authentication failed."
+        case .failed(let status):
+            errorMessage = "The Keychain couldn't read your vault's key (error \(status))."
         }
     }
 
@@ -508,32 +578,38 @@ final class AppState {
         }
     }
 
-    /// Restore `candidate` as this device's vault, with the recovery code
-    /// that was current when it was made, or (when `code` is `nil`) the key
-    /// from iCloud Keychain after a device-owner check. Only when there is
-    /// no vault here yet.
+    /// Restore `candidate` into a new library on this device, with the
+    /// recovery code that was current when it was made, or (when `code` is
+    /// `nil`) the key from iCloud Keychain after a device-owner check. Only
+    /// when there is no library here yet.
     func restoreBackup(_ candidate: BackupCandidate, code: String?) async {
         guard phase == .welcome, !isBusy else { return }
         isBusy = true
         errorMessage = nil
         defer { isBusy = false }
         do {
+            var syncedKey: Data?
+            if code == nil {
+                try await presence.authenticate(reason: "Restore your brega vault")
+                syncedKey = try keyStore.loadSyncedKey(vaultId: candidate.vaultId)
+            }
+            let (id, key) = try await newLibraryKey()
+            let folder = location.folder(for: id)
             let restored: (workspace: BregaWorkspace, vaultKey: Data)
             if let code {
-                restored = try await BregaWorkspace.restoreBackup(
-                    from: candidate.url.path, to: vaultPath, recoveryCode: code
+                restored = try await BregaWorkspace.restoreLibraryBackup(
+                    from: candidate.url.path, folder: folder.path, key: key, recoveryCode: code
                 )
+            } else if let syncedKey {
+                let ws = try await BregaWorkspace.restoreLibraryBackup(
+                    from: candidate.url.path, folder: folder.path, key: key, vaultKey: syncedKey
+                )
+                restored = (ws, syncedKey)
             } else {
-                try await presence.authenticate(reason: "Restore your brega vault")
-                let key = try keyStore.loadSyncedKey(vaultId: candidate.vaultId)
-                restored = try await BregaWorkspace.restoreBackup(
-                    from: candidate.url.path, to: vaultPath, vaultKey: key
-                )
+                return
             }
             try? FileManager.default.removeItem(at: candidate.url)
-            let id = try await BregaWorkspace.vaultInfo(path: vaultPath).vaultId
-            vaultId = id
-            storeKey(restored.vaultKey, vaultId: id)
+            try await adopt(restored.workspace, id: id, folder: folder, vaultKey: restored.vaultKey)
             await afterOpen(restored.workspace)
         } catch VaultKeyError.cancelled {
             // Stay on the restore screen.
@@ -546,7 +622,7 @@ final class AppState {
         } catch BregaError.InvalidState(let message) {
             errorMessage = message.contains("damaged")
                 ? "The backup is damaged and can't be restored."
-                : "A vault already exists on this device."
+                : Self.describe(BregaError.InvalidState(message: message))
         } catch {
             errorMessage = Self.describe(error)
         }
@@ -581,8 +657,6 @@ final class AppState {
     private(set) var iCloudRecoveryReady: Bool?
 
     var hasICloud: Bool { directory != nil }
-
-    private var joiningPath: String { vaultPath + ".joining" }
 
     /// Look for the vault in iCloud (first launch, no vault here).
     func checkICloud() async {
@@ -620,10 +694,13 @@ final class AppState {
                 throw ICloudJoinError.noSyncedKey
             }
             try await presence.authenticate(reason: "Open your brega vault from iCloud")
-            let ws = try await BregaWorkspace.join(
-                path: joiningPath, sealedHeaderK: headerK, vaultKey: found.key, deviceLabel: Self.deviceLabel
+            let (id, key) = try await newLibraryKey()
+            let folder = location.folder(for: id)
+            let ws = try await BregaWorkspace.joinLibrary(
+                folder: folder.path, key: key, sealedHeaderK: headerK, vaultKey: found.key,
+                deviceLabel: Self.deviceLabel
             )
-            try await finishJoin(ws, key: found.key, vaultId: found.id)
+            try await finishJoin(ws, id: id, folder: folder, vaultKey: found.key)
         }
     }
 
@@ -632,35 +709,43 @@ final class AppState {
         guard case .found(let remote, _) = iCloudCheck else { return }
         await run {
             guard let headerR = remote.headerR else { throw ICloudJoinError.recoveryNotSetUp }
-            let joined = try await BregaWorkspace.join(
-                path: joiningPath, sealedHeaderR: headerR, recoveryCode: code, deviceLabel: Self.deviceLabel
+            let (id, key) = try await newLibraryKey()
+            let folder = location.folder(for: id)
+            let joined = try await BregaWorkspace.joinLibrary(
+                folder: folder.path, key: key, sealedHeaderR: headerR, recoveryCode: code,
+                deviceLabel: Self.deviceLabel
             )
-            let id = try await BregaWorkspace.vaultInfo(path: joiningPath).vaultId
-            try await finishJoin(joined.workspace, key: joined.vaultKey, vaultId: id)
+            try await finishJoin(joined.workspace, id: id, folder: folder, vaultKey: joined.vaultKey)
         }
     }
 
-    /// Pull the whole feed into the staging vault, then make it this
-    /// device's vault and open it. Until the rename nothing looks like a
-    /// vault here, so an interrupted join starts over (FR-005).
-    private func finishJoin(_ staged: BregaWorkspace, key: Data, vaultId id: String) async throws {
+    /// Pull the whole feed into the new library, then make it this device's
+    /// and enter it. Until the pointer moves to it, it isn't this device's
+    /// library, so an interrupted join leaves the previous state (FR-005);
+    /// its folder waits for the erase (spec 003, Phase 10). `replacing`: the
+    /// open library it takes over from, locked once the join is complete.
+    private func finishJoin(
+        _ staged: BregaWorkspace, id: Data, folder: URL, vaultKey: Data,
+        replacing: BregaWorkspace? = nil
+    ) async throws {
         do {
             try await pullEverything(into: staged)
-            try await staged.lock()
-            try FileManager.default.moveItem(atPath: joiningPath, toPath: vaultPath)
         } catch {
             try? await staged.lock()
-            try? FileManager.default.removeItem(atPath: joiningPath)
             throw error
         }
-        let ws = try await BregaWorkspace.open(path: vaultPath, vaultKey: key)
-        vaultId = id
-        storeKey(key, vaultId: id)
-        if let syncDatabase, let account = try? await syncDatabase.accountID() {
+        if let replacing {
+            sync?.stop()
+            try? await replacing.lock()
+            workspace = nil
+            client = LockedCoreClient()
+        }
+        try await adopt(staged, id: id, folder: folder, vaultKey: vaultKey)
+        if let syncDatabase, let id = vaultId, let account = try? await syncDatabase.accountID() {
             defaults.set(Self.hash(account), forKey: "icloudAccount:\(id)")
         }
         iCloudCheck = .unavailable
-        await enter(ws)
+        await enter(staged)
     }
 
     private func pullEverything(into ws: BregaWorkspace) async throws {
@@ -807,10 +892,11 @@ final class AppState {
         sync?.pause(.localOnly)
     }
 
-    /// D4: replace this device's vault with the one in iCloud. Call only
-    /// after the owner saved a backup of this vault (``makeBackup()`` then
-    /// ``backupSaved(_:saved:)`` with `saved: true`). Uses the synced key
-    /// when this device has it, otherwise `code`.
+    /// D4: replace this device's vault with the one in iCloud, as a new
+    /// library. Call only after the owner saved a backup of this vault
+    /// (``makeBackup()`` then ``backupSaved(_:saved:)`` with `saved: true`).
+    /// Uses the synced key when this device has it, otherwise `code`. The
+    /// library it replaces stays on disk until the erase (spec 003, Phase 10).
     func useICloudVault(code: String?) async {
         guard let directory, let session = workspace, lastBackupDate != nil else {
             errorMessage = "Save a backup of this vault first."
@@ -818,41 +904,28 @@ final class AppState {
         }
         await run {
             guard let remote = try await directory.remoteVault() else { return }
-            let joined: (ws: BregaWorkspace, key: Data, id: String)
             if let found = await syncedKey(opening: remote.headerK), let headerK = remote.headerK {
                 try await presence.authenticate(reason: "Open your brega vault from iCloud")
-                try? FileManager.default.removeItem(atPath: joiningPath)
-                let ws = try await BregaWorkspace.join(
-                    path: joiningPath, sealedHeaderK: headerK, vaultKey: found.key, deviceLabel: Self.deviceLabel
+                let (id, key) = try await newLibraryKey()
+                let folder = location.folder(for: id)
+                let ws = try await BregaWorkspace.joinLibrary(
+                    folder: folder.path, key: key, sealedHeaderK: headerK, vaultKey: found.key,
+                    deviceLabel: Self.deviceLabel
                 )
-                joined = (ws, found.key, found.id)
+                try await finishJoin(ws, id: id, folder: folder, vaultKey: found.key, replacing: session)
             } else if let code, let headerR = remote.headerR {
-                try? FileManager.default.removeItem(atPath: joiningPath)
-                let result = try await BregaWorkspace.join(
-                    path: joiningPath, sealedHeaderR: headerR, recoveryCode: code, deviceLabel: Self.deviceLabel
+                let (id, key) = try await newLibraryKey()
+                let folder = location.folder(for: id)
+                let joined = try await BregaWorkspace.joinLibrary(
+                    folder: folder.path, key: key, sealedHeaderR: headerR, recoveryCode: code,
+                    deviceLabel: Self.deviceLabel
                 )
-                joined = (result.workspace, result.vaultKey, try await BregaWorkspace.vaultInfo(path: joiningPath).vaultId)
+                try await finishJoin(
+                    joined.workspace, id: id, folder: folder, vaultKey: joined.vaultKey, replacing: session
+                )
             } else {
                 throw remote.headerR == nil ? ICloudJoinError.recoveryNotSetUp : ICloudJoinError.noSyncedKey
             }
-            // The iCloud vault opened; now retire this one (its backup is saved).
-            sync?.stop()
-            try await session.lock()
-            workspace = nil
-            client = LockedCoreClient()
-            let aside = vaultPath + ".replaced"
-            try? FileManager.default.removeItem(atPath: aside)
-            try FileManager.default.moveItem(atPath: vaultPath, toPath: aside)
-            do {
-                try await finishJoin(joined.ws, key: joined.key, vaultId: joined.id)
-            } catch {
-                // Put this vault back and return to the lock screen.
-                try? FileManager.default.moveItem(atPath: aside, toPath: vaultPath)
-                phase = .locked
-                refreshPhaseAfterLock()
-                throw error
-            }
-            try? FileManager.default.removeItem(atPath: aside)
             vaultConflict = nil
         }
     }
@@ -867,6 +940,11 @@ final class AppState {
         guard !isBusy else { return }
         if let live = client as? BregaCoreClient {
             Task { try? await live.lock() }
+        }
+        // A library created but not yet entered (its code unconfirmed) is
+        // open too: close it, so it lets go of its lease.
+        if let pending = pendingWorkspace {
+            Task { try? await pending.lock() }
         }
         sync?.stop()
         vaultConflict = nil
@@ -887,12 +965,12 @@ final class AppState {
     }
 
     private func refreshPhaseAfterLock() {
-        guard let id = vaultId else {
-            phase = vaultExists ? .recover : .welcome
+        guard let id = libraryId else {
+            decideLaunch()
             return
         }
-        if !(keyStore.hasDeviceKey(vaultId: id) || keyStore.hasSyncedKey(vaultId: id)) {
-            phase = .recover
+        if libraryKeys.exists(id) == .missing {
+            phase = .waitingForKey
         }
     }
 
@@ -905,15 +983,6 @@ final class AppState {
     private var recoveryPending: Bool {
         get { vaultId.map { defaults.bool(forKey: "recoveryCodePending:\($0)") } ?? false }
         set { if let id = vaultId { defaults.set(newValue, forKey: "recoveryCodePending:\(id)") } }
-    }
-
-    private func storeKey(_ key: Data, vaultId id: String) {
-        do {
-            try keyStore.save(key, vaultId: id)
-            keyNotStoredReason = nil
-        } catch {
-            keyNotStoredReason = Self.describe(error)
-        }
     }
 
     /// After opening: if this device issued a code the user never confirmed
@@ -981,6 +1050,8 @@ final class AppState {
                 return "Recovery codes have 26 letters and digits."
             case .VaultNotFound:
                 return "No vault found on this device."
+            case .Refused(let reason):
+                return LibraryRefusal(reason).message
             default:
                 return "Something went wrong opening the vault. Please try again."
             }

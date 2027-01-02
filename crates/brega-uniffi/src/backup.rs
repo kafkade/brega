@@ -4,16 +4,14 @@
 //! A backup is the whole vault, encrypted under a key derived from the
 //! Vault Key (ADR-018). Restoring needs the recovery code that was current
 //! when the backup was made, or the Vault Key (e.g. from iCloud Keychain).
-//! Restores are clones: the restored vault gets a fresh device identity, so
-//! it can never collide with a device that still exists.
+//! Restores make a new library with this device's new key, and are clones:
+//! it gets a fresh device identity, so it can never collide with a device
+//! that still exists.
 
 use std::path::PathBuf;
 
-use brega_core::vault::{RecoveryCode, VaultKey};
-use brega_crypto::SecretBytes;
-use brega_storage::backup::{self, RestoreMode};
-use brega_storage::vault::{self, Unlock};
-use zeroize::Zeroizing;
+use brega_storage::backup;
+use brega_storage::vault::Unlock;
 
 use crate::BregaError;
 use std::sync::Arc;
@@ -68,99 +66,6 @@ pub fn backup_summary(backup_path: String) -> Result<BregaBackupSummary, BregaEr
         created_at: s.created_at,
         event_count: s.event_count,
     })
-}
-
-/// Restores only create a vault: replacing an existing one could silently
-/// lose what changed since the backup (its rollback check reads the sync
-/// event log, which the app writes only when it syncs).
-fn require_no_vault(target: &std::path::Path) -> Result<(), BregaError> {
-    if target.exists() {
-        return Err(BregaError::InvalidState {
-            message: "a vault already exists here; restore on a device without one".into(),
-        });
-    }
-    Ok(())
-}
-
-/// The vault opened after a restore, with its key for the Keychain.
-fn opened(
-    target: &std::path::Path,
-    vault_path: String,
-    unlock: Unlock<'_>,
-) -> Result<BregaVaultRecovered, BregaError> {
-    let v = vault::open_with(target, unlock).map_err(map_restore_err)?;
-    Ok(BregaVaultRecovered {
-        vault_key: v.vault_key().as_secret().expose_secret().to_vec(),
-        workspace: Workspace::from_vault(v, vault_path),
-    })
-}
-
-/// Restore the backup at `backup_path` as a new vault at `vault_path` with the recovery code that was
-/// current when the backup was made. Returns the open vault and its key
-/// for this device's Keychain.
-///
-/// # Errors
-/// [`BregaError::InvalidInput`] for a malformed code,
-/// [`BregaError::InvalidCredentials`] for a wrong code or a file that isn't
-/// a backup, [`BregaError::InvalidState`] for a damaged backup or when a
-/// vault already exists at `vault_path`.
-#[allow(clippy::needless_pass_by_value)]
-#[uniffi::export]
-pub fn restore_backup(
-    backup_path: String,
-    vault_path: String,
-    recovery_code: String,
-) -> Result<BregaVaultRecovered, BregaError> {
-    let recovery_code = Zeroizing::new(recovery_code);
-    let code = RecoveryCode::parse(&recovery_code).map_err(|_| BregaError::InvalidInput {
-        message: "recovery code must be 26 characters (letters and digits)".into(),
-    })?;
-    let target = PathBuf::from(&vault_path);
-    require_no_vault(&target)?;
-    backup::restore_with(
-        &PathBuf::from(backup_path),
-        &target,
-        Unlock::Recovery(&code),
-        RestoreMode::Clone,
-        false,
-    )
-    .map_err(map_restore_err)?;
-    opened(&target, vault_path, Unlock::Recovery(&code))
-}
-
-/// Restore a backup with the Vault Key (e.g. from iCloud Keychain); as
-/// [`restore_backup`].
-///
-/// # Errors
-/// As [`restore_backup`]; [`BregaError::InvalidInput`] for a key that
-/// isn't 32 bytes.
-#[allow(clippy::needless_pass_by_value)]
-#[uniffi::export]
-pub fn restore_backup_with_key(
-    backup_path: String,
-    vault_path: String,
-    vault_key: Vec<u8>,
-) -> Result<BregaVaultRecovered, BregaError> {
-    let vault_key = Zeroizing::new(vault_key);
-    let bytes: [u8; 32] =
-        vault_key
-            .as_slice()
-            .try_into()
-            .map_err(|_| BregaError::InvalidInput {
-                message: "vault key must be 32 bytes".into(),
-            })?;
-    let key = || VaultKey::from_secret(SecretBytes::new(bytes));
-    let target = PathBuf::from(&vault_path);
-    require_no_vault(&target)?;
-    backup::restore_with(
-        &PathBuf::from(backup_path),
-        &target,
-        Unlock::Key(key()),
-        RestoreMode::Clone,
-        false,
-    )
-    .map_err(map_restore_err)?;
-    opened(&target, vault_path, Unlock::Key(key()))
 }
 
 /// Restore the backup at `backup_path` into a new library in `folder`.
