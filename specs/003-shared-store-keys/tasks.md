@@ -154,7 +154,7 @@ description: "Tasks for spec 003: adopt kafkade-core's shared store and keys (Ph
 - [X] T046 [P] Add notes: `docs/adr/ADR-022-vault-format-v3.md` (§1 and §2 replaced for the app by the shared store, link spec 003), `docs/adr/ADR-025-shared-kafkade-vault-format.md` (Phase 1 done, the interim rows until Phases 2 and 3), `AGENTS.md` invariant 2 (the app opens its library only through `brega_storage::library`; `vault::open_with`/`create` remain for the dormant crates), and `README.md` or `apps/brega/README.md` (a signing team is needed outside tests) (verified: `npx markdownlint-cli2` on the changed docs)
 - [X] T047 [P] Add a `CHANGELOG.md` entry under Changed: the library is stored by kafkade-core's shared code with a key made on this device; a library that can't be opened is explained and kept; the recovery code opens the iCloud copy or a backup; earlier test builds' vaults aren't carried over (verified: `npx markdownlint-cli2 CHANGELOG.md`)
 - [X] T048 List anything that needed a special case for kafkade-core (FR-016) in the PR; with the maintainer's go-ahead, open issues in kafkade/kafkade-core for them (verified: kafkade/kafkade-core#71 (an app's first rows land after `create` publishes the library) and kafkade/kafkade-core#72 (`ATTACH` through a library's connection needs the file first), opened with the maintainer's go-ahead)
-- [ ] T049 Device checks from quickstart §4 on an iPhone and a Mac, or mark `Blocked: needs the maintainer's devices`
+- [ ] T049 Device checks from quickstart §4 on an iPhone and a Mac, or mark `Blocked: needs the maintainer's devices` (Blocked: needs the maintainer's devices on signed builds; moved to #274, after the Apple Developer Program, #249)
 
 ---
 
