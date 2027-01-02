@@ -294,6 +294,12 @@ edits, uncommitted, when asked:
   the dependency first; ignore one only with a reason, and remove the entry
   when cargo-deny reports `advisory-not-detected`.
 - The release workflow uses `--notes-file` so CHANGELOG text isn't shell-parsed.
-- `foreign_keys` is not enabled on production connections yet; sync writes
-  must still avoid delete-and-reinsert (it would fire `ON DELETE` actions once
-  enabled).
+- Foreign keys are on: bundled SQLite (`libsqlite3-sys`) enables them by
+  default, verified 2027-01-02 on both v3 vault and library connections. So
+  sync writes must avoid delete-and-reinsert, which fires `ON DELETE` actions.
+  A copy that inserts tables in name order must turn them off first and run
+  `foreign_key_check` after (see `copy_snapshot` in
+  `crates/brega-storage/src/backup.rs`).
+- A kafkade-store library connection can't create files. To `ATTACH` a new
+  database, create the empty file first
+  ([kafkade/kafkade-core#72](https://github.com/kafkade/kafkade-core/issues/72)).
