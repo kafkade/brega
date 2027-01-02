@@ -27,34 +27,38 @@ cargo test --release -p brega-uniffi --test perf_baseline -- --ignored --nocaptu
 ```
 
 Measured on an Apple M4 Pro Mac (54,031 events). "Before" and "After" are
-2026-12-03, around the fix below; the last column is 2026-12-31, after iCloud
-sync (spec 001) and spec 002, taken while other projects' tests were running
-(load average 20–70), so it can only be slower than on a quiet machine:
+2026-12-03, around the fix below; 2026-12-31 is after iCloud sync (spec 001)
+and spec 002, taken while other projects' tests were running (load average
+20–70), so it can only be slower than on a quiet machine; 2027-01-01 is on a
+library in kafkade-core's shared store (spec 003), on a quieter machine (load
+average 5–9):
 
-| Screen or action | Before | After | 2026-12-31 |
-| --- | ---: | ---: | ---: |
-| Task list (`list_tasks` + `list_areas`) | 91.7 ms | 26.1 ms | 25.5 ms |
-| Task details | 0.1 ms | 0.1 ms | 0.1 ms |
-| Timer screen (today's totals, blocks, focus) | 97.6 ms | 32.5 ms | 32.9 ms |
-| Totals this week | 94.9 ms | 28.4 ms | 29.0 ms |
-| Weekly Review | 93.0 ms | 28.7 ms | 29.4 ms |
-| Habits overview | 2.8 ms | 2.8 ms | 2.9 ms |
-| Add task | 1.0 ms | 0.9 ms | 1.2 ms |
-| Edit task | 0.5 ms | 0.4 ms | 0.6 ms |
-| Start + stop timer | 0.8 ms | 0.9 ms | 1.0 ms |
-| Check off + undo habit | 2.9 ms | 2.9 ms | 3.2 ms |
+| Screen or action | Before | After | 2026-12-31 | 2027-01-01 |
+| --- | ---: | ---: | ---: | ---: |
+| Task list (`list_tasks` + `list_areas`) | 91.7 ms | 26.1 ms | 25.5 ms | 12.7 ms |
+| Task details | 0.1 ms | 0.1 ms | 0.1 ms | 0.1 ms |
+| Timer screen (today's totals, blocks, focus) | 97.6 ms | 32.5 ms | 32.9 ms | 15.6 ms |
+| Totals this week | 94.9 ms | 28.4 ms | 29.0 ms | 13.7 ms |
+| Weekly Review | 93.0 ms | 28.7 ms | 29.4 ms | 13.7 ms |
+| Habits overview | 2.8 ms | 2.8 ms | 2.9 ms | 1.5 ms |
+| Add task | 1.0 ms | 0.9 ms | 1.2 ms | 1.0 ms |
+| Edit task | 0.5 ms | 0.4 ms | 0.6 ms | 0.4 ms |
+| Start + stop timer | 0.8 ms | 0.9 ms | 1.0 ms | 0.8 ms |
+| Check off + undo habit | 2.9 ms | 2.9 ms | 3.2 ms | 1.7 ms |
 
 Since spec 001, it also times the sync calls an action may have to wait
-for, each against the whole 100 ms budget (2026-12-31, same run):
+for, each against the whole 100 ms budget (same runs):
 
-| Sync call | Median | Max |
-| --- | ---: | ---: |
-| Outbox drain, slowest call | 44.1 ms | 44.1 ms |
-| Restored copy relay, slowest call | 89.9 ms | 89.9 ms |
-| Outbound after an edit (collect) | 59.2 ms | 107.7 ms |
-| Apply a pulled change | 41.1 ms | 70.4 ms |
+| Sync call | 2026-12-31 median | Max | 2027-01-01 median | Max |
+| --- | ---: | ---: | ---: | ---: |
+| Outbox drain, slowest call | 44.1 ms | 44.1 ms | 33.5 ms | 33.5 ms |
+| Restored copy relay, slowest call | 89.9 ms | 89.9 ms | 35.0 ms | 35.0 ms |
+| Outbound after an edit (collect) | 59.2 ms | 107.7 ms | 22.1 ms | 22.5 ms |
+| Apply a pulled change | 41.1 ms | 70.4 ms | 27.6 ms | 28.9 ms |
 
-A one-off catch-up after an upgrade (46 events in 337 ms) isn't budgeted.
+A one-off catch-up after an upgrade (46 events in 337 ms, then 274 ms) isn't
+budgeted. On 2027-01-01 the restored copy is a backup restored into a new
+library.
 
 Fix: loading all tasks ran three queries per task (dependencies, tags,
 checklist). It now runs one query each for all tasks.
@@ -128,20 +132,20 @@ timings".
 Measured in Release with 52,031 events. Fill in the iPhone column from your
 run:
 
-| Screen or action | Mac16,7 (M4 Pro), macOS 27.2.1, 2026-12-03 | Mac16,7, macOS 27.3.1, 2026-12-31 | iPhone |
-| --- | ---: | ---: | ---: |
-| Today / Inbox / Upcoming / Logbook / area list | 46.5–48.5 ms | 44.1–46.4 ms | |
-| Task details | 0.3 ms | 0.3 ms | |
-| Task details, fresh client (vault already open) | 48.4 ms | 44.0 ms | |
-| Timer screen (idle / focus on a task) | 25.6 / 25.7 ms | 23.2 / 23.4 ms | |
-| Timer totals, this week | 15.6 ms | 14.2 ms | |
-| Weekly Review | 15.7 ms | 14.4 ms | |
-| Habits (no history) | 0.5 ms | 0.5 ms | |
-| Add task + Today reload | 49.8 ms | 46.4 ms | |
-| Edit task + details reload | 1.5 ms | 0.8 ms | |
-| Complete from Today + reload | 50.7 ms | 46.9 ms | |
-| Timer screen: start / stop timer + reload | 25.2 / 25.1 ms | 25.9 / 25.7 ms | |
-| Check off / undo habit + reload (no history) | 1.1 / 1.0 ms | 1.0 / 0.9 ms | |
+| Screen or action | Mac16,7 (M4 Pro), macOS 27.2.1, 2026-12-03 | Mac16,7, macOS 27.3.1, 2026-12-31 | Mac16,7, 2027-01-01, library (spec 003) | iPhone |
+| --- | ---: | ---: | ---: | ---: |
+| Today / Inbox / Upcoming / Logbook / area list | 46.5–48.5 ms | 44.1–46.4 ms | 43.5–45.8 ms | |
+| Task details | 0.3 ms | 0.3 ms | 0.3 ms | |
+| Task details, fresh client (vault already open) | 48.4 ms | 44.0 ms | 44.6 ms | |
+| Timer screen (idle / focus on a task) | 25.6 / 25.7 ms | 23.2 / 23.4 ms | 23.3 / 22.9 ms | |
+| Timer totals, this week | 15.6 ms | 14.2 ms | 15.1 ms | |
+| Weekly Review | 15.7 ms | 14.4 ms | 14.9 ms | |
+| Habits (no history) | 0.5 ms | 0.5 ms | 0.5 ms | |
+| Add task + Today reload | 49.8 ms | 46.4 ms | 46.4 ms | |
+| Edit task + details reload | 1.5 ms | 0.8 ms | 0.8 ms | |
+| Complete from Today + reload | 50.7 ms | 46.9 ms | 45.0 ms | |
+| Timer screen: start / stop timer + reload | 25.2 / 25.1 ms | 25.9 / 25.7 ms | 23.6 / 23.4 ms | |
+| Check off / undo habit + reload (no history) | 1.1 / 1.0 ms | 1.0 / 0.9 ms | 1.0 / 0.9 ms | |
 
 ## N-08: accessibility
 

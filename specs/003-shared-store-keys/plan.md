@@ -176,29 +176,29 @@ for the app, `vault` kept for the dormant crates.
 
 | Criterion | Command or procedure | Result | Evidence |
 | --- | --- | --- | --- |
-| FR-001 | Shared checks C1 (`cargo test -p brega-storage --test shared_checks`); a library test that opening refuses an unencrypted file (`NotEncrypted`) | Pending | |
-| FR-002 | Library tests: key generated in Rust, never written to any file (C2 scan); Swift test: the item is device-only, not synchronizable | Pending | |
-| FR-003 | App test: unlock reads the key with user presence; UI test and device check: Face ID | Pending | |
-| FR-004 | Library tests: create refuses when any library file exists; interrupted create (C3) leaves only leftovers and creating again works | Pending | |
-| FR-005 | Library tests, one per refusal; app tests: waiting for the key and each refusal leave files, keys and pointer unchanged | Pending | |
-| FR-006 | Library tests: key check written on create; a mismatch opens or refuses per the table, never creates | Pending | |
-| FR-007 | Phase 10 (Revision 2). App test: erase needs confirmation, removes library, pointer and `database.*` items, leaves the synced VK item; UI test for the confirmation | Pending | |
-| FR-008 | App test: an old package shows `earlierBuild`, is untouched, and is removed only by a confirmed erase | Pending | |
-| FR-009 | Library test: `temp_store` is memory; app test with `FileProtector.inspect` on the iOS simulator; device check of the class | Pending | |
-| FR-010 | App test: the folder is excluded from backups; device check after restoring the iPhone | Pending | |
-| FR-011 | `sync_substrate`, `sync_transport` and UniFFI join and backup tests on the new library; app `JoinTests`, `BackupTests` | Pending | |
-| FR-012 | Library test: a second process opening the same library gets `Busy` after the lease's wait; app test shows the busy message | Pending | |
-| FR-013 | Shared checks C2 over captured errors and logs | Pending | |
-| FR-014 | CI run of `shared_checks` linked from #308 | Pending | |
-| FR-015 | `Cargo.toml`'s tag and `project.yml`'s `exact:` name the same release; `Cargo.lock` committed (the generated Xcode project and its `Package.resolved` aren't); `cargo deny check sources` | Pending | |
-| FR-016 | Findings list in the PR and, if any, issues in kafkade-core | Pending | |
-| FR-017 | The app calls no `vault::` function (search); `cargo clippy --workspace` builds the dormant crates | Pending | |
-| FR-018 | All test suites; `perf_baseline` and Mac `DeviceTimingTests` | Pending | |
-| SC-001 | Quickstart §4.1 on iPhone; the same on a Mac | Pending | |
-| SC-002 | FR-005, FR-007 and FR-008's tests | Pending | |
-| SC-003 | FR-014 | Pending | |
-| SC-004 | All test suites, with changes only for new-library joins and restores | Pending | |
-| SC-005 | Quickstart §5 | Pending | |
+| FR-001 | Shared checks C1 (`cargo test -p brega-storage --test shared_checks`); a library test that opening refuses an unencrypted file (`NotEncrypted`) | Passed | `cargo test -p brega-storage --test shared_checks` (C1) and `--test library` (`unencrypted_files_are_refused_and_nothing_changes`); CI Test on #324 and #325 |
+| FR-002 | Library tests: key generated in Rust, never written to any file (C2 scan); Swift test: the item is device-only, not synchronizable | Passed | `library::new_key` in Rust, saved by `LibraryKeyStore` (`testTheLibraryKeyIsThisDeviceOnlyAndNeedsUserPresence`); C2 finds no key in any file or log |
+| FR-003 | App test: unlock reads the key with user presence; UI test and device check: Face ID | Partly passed | App tests read the key with user presence (`.userPresence` item); Face ID on hardware is T049 (blocked: needs the maintainer's devices) |
+| FR-004 | Library tests: create refuses when any library file exists; interrupted create (C3) leaves only leftovers and creating again works | Passed | `creating_refuses_when_any_library_file_is_there_and_changes_nothing`, `an_interrupted_creation_leaves_only_leftovers_and_creating_again_works`, C3 `c3_c4_an_interrupted_create`; the gap inside `create` is kafkade/kafkade-core#71 |
+| FR-005 | Library tests, one per refusal; app tests: waiting for the key and each refusal leave files, keys and pointer unchanged | Passed | One Rust test per refusal and `UnlockFlowTests` (missing key, another key, damage, busy), each hashing every file before and after |
+| FR-006 | Library tests: key check written on create; a mismatch opens or refuses per the table, never creates | Passed | `a_library_round_trips_with_its_key_and_keeps_the_vault_key_inside` (key check written); `another_key_is_refused_and_nothing_changes` |
+| FR-007 | Phase 10 (Revision 2). App test: erase needs confirmation, removes library, pointer and `database.*` items, leaves the synced VK item; UI test for the confirmation | Passed | `erasing_removes_the_library_and_its_folder_and_creating_again_works`, `an_open_library_is_busy_and_not_erased`; app `testErasingALibraryWaitingForItsKeyStartsOverAndKeepsTheSyncedKey`, `testErasingARefusedLibraryRemovesItAndItsKey`, `testABusyLibraryOffersNoErase`; UI `testErasingNeedsConfirmationThenStartsOver` (Revision 5) |
+| FR-008 | App test: an old package shows `earlierBuild`, is untouched, and is removed only by a confirmed erase | Passed | Refused and left alone (`testAnEarlierBuildsVaultIsRefusedAndLeftAlone`), erased only when confirmed (`testErasingAnEarlierBuildsVaultRemovesOnlyItAndItsDeviceCopies`, `erasing_an_earlier_builds_vault_removes_only_it`) |
+| FR-009 | Library test: `temp_store` is memory; app test with `FileProtector.inspect` on the iOS simulator; device check of the class | Partly passed | `temp_store` is 2; the class is applied by `LibraryLocation.protect`, but the Simulator reads classes back as nil, so the class check is T049 |
+| FR-010 | App test: the folder is excluded from backups; device check after restoring the iPhone | Passed | `testTheLibraryFolderIsLeftOutOfDeviceBackups` (macOS and iOS 26.5); restoring an iPhone from its backup is T049 |
+| FR-011 | `sync_substrate`, `sync_transport` and UniFFI join and backup tests on the new library; app `JoinTests`, `BackupTests` | Passed | `sync_transport` (20) on libraries, UniFFI join and restore tests, app `JoinTests` and `BackupTests`; restoring a backup with linked rows fixed in PR 3 (`a_backup_with_related_rows_restores_into_a_library`) |
+| FR-012 | Library test: a second process opening the same library gets `Busy` after the lease's wait; app test shows the busy message | Passed | `an_open_library_holds_its_lease_so_a_second_open_is_busy`; app `testALibraryInUseIsBusy` |
+| FR-013 | Shared checks C2 over captured errors and logs | Passed | C2 (`c1_c2_nothing_readable_and_no_secret_at_rest_or_in_text`) over errors, debug output and a TRACE log |
+| FR-014 | CI run of `shared_checks` linked from #308 | Passed | CI Test (ubuntu-latest) on #324 (run 53196896689) and #325 (run 53218664531), linked from #308 |
+| FR-015 | `Cargo.toml`'s tag and `project.yml`'s `exact:` name the same release; `Cargo.lock` committed (the generated Xcode project and its `Package.resolved` aren't); `cargo deny check sources` | Passed | `Cargo.toml` tag `v0.4.0` and `project.yml` `exactVersion: 0.4.0`; `Cargo.lock` committed; `cargo deny check` sources ok |
+| FR-016 | Findings list in the PR and, if any, issues in kafkade-core | Passed | kafkade/kafkade-core#71 and kafkade/kafkade-core#72 |
+| FR-017 | The app calls no `vault::` function (search); `cargo clippy --workspace` builds the dormant crates | Passed | The UniFFI exports list no v3 lifecycle function, and the app calls none (T043); workspace clippy builds the dormant crates |
+| FR-018 | All test suites; `perf_baseline` and Mac `DeviceTimingTests` | Passed | All suites (T042, T044); `perf_baseline` and Mac `DeviceTimingTests` under 100 ms (T045) |
+| SC-001 | Quickstart §4.1 on iPhone; the same on a Mac | Blocked | Quickstart §4.1 on a signed build: needs the maintainer's iPhone and Mac (T049) |
+| SC-002 | FR-005, FR-007 and FR-008's tests | Passed | Every refusal changes no file or key (FR-005, FR-008) until the confirmed erase (FR-007) |
+| SC-003 | FR-014 | Passed | FR-014 |
+| SC-004 | All test suites, with changes only for new-library joins and restores | Passed | Every suite passes, changed only for libraries (#324, #325) |
+| SC-005 | Quickstart §5 | Passed | Quickstart §5: `perf_baseline` and Mac `DeviceTimingTests`, 2027-01-01 (`docs/perf-a11y-baseline.md`) |
 
 ## Revisions
 
@@ -282,6 +282,19 @@ for the app, `vault` kept for the dormant crates.
   - **Screens.** Until Phase 10 the refusal and waiting screens offer Try
     Again only; closing an unconfirmed new library's workspace on lock lets
     go of its lease.
+- 2027-01-01, Revision 5, from kafkade-core `v0.4.1` (the maintainer asked to
+  adopt it in PR 3): `v0.4.1` adds `kafkade_store::remove` (kafkade-core spec
+  013), which removes a library under its lease, the database first and the
+  lease's file last, then the folder if empty; a stop part way leaves nothing
+  that opens, and removing again finishes. It breaks nothing, so brega pins
+  `v0.4.1` (Rust and KafkadeKit) and tasks Phase 10 (T050–T057) lands in
+  PR 3: `library::erase` over `remove`, `library::erase_earlier_build` (the
+  old package folder, never through a link), the FFI and Swift wrappers, the
+  confirmed erase on the waiting and refusal screens (not `Busy`), and the
+  clean-up of folders an interrupted creation left. Erasing removes the
+  library, then the pointer, then this device's `database.*` items; never
+  the synced vault key. An earlier build's erase also deletes its `device:*`
+  vault-key items, found by listing them.
 
 ## Approval
 
@@ -291,3 +304,4 @@ for the app, `vault` kept for the dormant crates.
 | 2027-01-01 | Plan Revision 2 | The maintainer chose to start on `v0.4.0` with the erase and folder removal deferred until kafkade-core#25 item 1 ships, and to hold an exclusive lease while open with a wait on every lease. Implementation not yet authorized |
 | 2027-01-01 | Plan Revisions 1 and 3 | Accepted by the maintainer. PR 1 merged as #324; PR 2 starts |
 | 2027-01-01 | Plan Revision 4 | Accepted by the maintainer |
+| 2027-01-01 | Plan Revision 5 | The maintainer asked to adopt kafkade-core `v0.4.1` and land the erase in PR 3 |

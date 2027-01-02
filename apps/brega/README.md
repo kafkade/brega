@@ -49,7 +49,8 @@ key also goes to iCloud Keychain, so another device can join from iCloud.
 
 A library that can't be opened (a missing key, another key, damage, a newer
 version, or an earlier build's vault) is explained and kept; nothing is
-created over it. Erasing it arrives with kafkade-core's shared folder removal.
+created over it. The owner can erase this device's copy after confirming,
+then open the vault from iCloud or restore a backup.
 
 To sign with your team (a free Personal Team is enough for your own Mac):
 

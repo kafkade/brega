@@ -26,7 +26,7 @@ cargo deny --all-features check
 ```
 
 Expected: all pass. The library tests cover create, open, every refusal,
-interrupted creation, join and backup round trips (erase after Phase 10); the shared checks
+interrupted creation, erase, join and backup round trips; the shared checks
 C1–C4 pass; the dormant crates still build.
 
 ## 2. Swift wrapper and app
@@ -39,14 +39,14 @@ xcodebuild test -project Brega.xcodeproj -scheme Brega \
 ```
 
 Expected: all pass, including the app-state tests for waiting, each refusal,
-the earlier-build vault, and a join or restore making a new library; erase
-after tasks Phase 10 (plan Revision 2).
+the earlier-build vault, erasing after confirming, and a join or restore
+making a new library.
 
 ## 3. UI tests (iOS 26.5 simulator)
 
 Run `BregaUITests` as CI does, then the accessibility audits. Expected:
-onboarding, unlock and the new refusal screens pass (the erase confirmation
-after Phase 10), and the audit covers the refusal screen.
+onboarding, unlock, the refusal screens and the erase confirmation pass, and
+the audit covers the refusal, waiting and erase-confirmation screens.
 
 ## 4. On a device (by hand)
 
@@ -62,9 +62,8 @@ after Phase 10), and the audit covers the refusal screen.
    data back from iCloud or a brega backup. ("Waiting for this device's key"
    is covered by the app tests, which remove the key from a test Keychain.)
 5. On a test device with an earlier build's vault: brega refuses it and
-   changes nothing. Until Phase 10 adds the erase, remove
-   `Application Support/brega/brega.bregavault` by hand (on iPhone, delete
-   and reinstall the app) to start over.
+   changes nothing; Erase This Vault…, confirmed, removes it and its
+   device-only key, then the welcome screen.
 
 ## 5. Timings
 

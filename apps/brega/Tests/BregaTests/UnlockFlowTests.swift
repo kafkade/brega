@@ -366,6 +366,89 @@ final class UnlockFlowTests: XCTestCase {
         XCTAssertTrue(store.hasSyncedKey(vaultId: "old"), "its keys are kept")
     }
 
+    // MARK: - Erase (FR-007)
+
+    func testErasingALibraryWaitingForItsKeyStartsOverAndKeepsTheSyncedKey() async throws {
+        let first = makeState()
+        try await createAndConfirm(first)
+        first.lock()
+        let id = try libraryId()
+        let vault = try XCTUnwrap(store.syncedVaultIds.first)
+        keys.delete(id)
+
+        let state = makeState()
+        XCTAssertEqual(state.phase, .waitingForKey)
+        XCTAssertTrue(state.canErase)
+        await state.eraseLibrary()
+        XCTAssertEqual(state.phase, .welcome)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: location.folder(for: id).path), "the folder is gone")
+        XCTAssertNil(location.currentLibrary())
+        XCTAssertEqual(keys.libraries(), [])
+        XCTAssertTrue(store.hasSyncedKey(vaultId: vault), "the synced vault key stays, for joining")
+
+        try await createAndConfirm(state)
+        XCTAssertEqual(state.phase, .unlocked)
+    }
+
+    func testErasingARefusedLibraryRemovesItAndItsKey() async throws {
+        let first = makeState()
+        try await createAndConfirm(first)
+        first.lock()
+        let id = try libraryId()
+        _ = keychain.save(Data(repeating: 7, count: 32), as: try XCTUnwrap(keys.item(for: id)), replacing: true)
+
+        let state = makeState()
+        await state.unlock()
+        XCTAssertEqual(state.phase, .refused(.wrongKey))
+        await state.eraseLibrary()
+        XCTAssertEqual(state.phase, .welcome)
+        XCTAssertEqual(keys.exists(id), .missing)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: location.folder(for: id).path))
+    }
+
+    func testABusyLibraryOffersNoErase() async throws {
+        let first = makeState()
+        try await createAndConfirm(first)
+        let second = makeState()
+        await second.unlock()
+        XCTAssertEqual(second.phase, .refused(.busy))
+        XCTAssertFalse(second.canErase)
+        await second.eraseLibrary()
+        XCTAssertEqual(second.phase, .refused(.busy), "nothing erased")
+        XCTAssertNotNil(location.currentLibrary())
+    }
+
+    func testErasingAnEarlierBuildsVaultRemovesOnlyItAndItsDeviceCopies() async throws {
+        let old = location.earlierBuildPackage
+        try FileManager.default.createDirectory(at: old, withIntermediateDirectories: true)
+        try Data("header".utf8).write(to: old.appendingPathComponent("header"))
+        store.setSyncedKey(Data(repeating: 1, count: 32), vaultId: "old")
+        store.setEarlierBuildDeviceCopy(vaultId: "old")
+
+        let state = makeState()
+        XCTAssertEqual(state.phase, .refused(.earlierBuild))
+        XCTAssertTrue(state.canErase)
+        await state.eraseLibrary()
+        XCTAssertEqual(state.phase, .welcome)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: old.path))
+        XCTAssertFalse(store.hasEarlierBuildDeviceCopies, "its device-only copies are gone")
+        XCTAssertTrue(store.hasSyncedKey(vaultId: "old"), "never the synced copy")
+    }
+
+    func testAnAbandonedCreationIsCleanedUpAfterTheNextOne() async throws {
+        // A creation stopped before its library appeared: a saved key and leftovers.
+        let abandoned = Data(repeating: 0x3c, count: 16)
+        try keys.save(Data(repeating: 5, count: 32), for: abandoned)
+        let folder = location.folder(for: abandoned)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data("partial".utf8).write(to: folder.appendingPathComponent("library.db.creating-0123456789abcdef"))
+
+        try await createAndConfirm(makeState())
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path), "its leftovers are erased")
+        XCTAssertEqual(keys.exists(abandoned), .missing, "and its key deleted")
+        XCTAssertEqual(keys.libraries(), [try libraryId()])
+    }
+
     func testEveryRefusalHasItsOwnMessage() {
         let messages = Set(LibraryRefusal.allCases.map(\.message))
         XCTAssertEqual(messages.count, LibraryRefusal.allCases.count)

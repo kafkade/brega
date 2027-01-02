@@ -424,16 +424,73 @@ final class AppState {
         let vault = try await ws.syncDeviceInfo().vaultId
         vaultId = vault
         keyStore.save(vaultKey, vaultId: vault)
-        forgetKeysWithoutLibraries(except: id)
+        await forgetAbandonedLibraries(except: id)
     }
 
-    /// Delete this device's keys for libraries whose folder has none of a
-    /// library's files (removed outside brega, or never made).
-    private func forgetKeysWithoutLibraries(except current: Data) {
+    /// After a library became this device's: delete the keys of libraries
+    /// whose folder has none of a library's files (removed outside brega, or
+    /// never made), and erase folders an interrupted creation left with only
+    /// leftovers, with their keys (T055). A complete library that isn't
+    /// current stays until the owner erases it.
+    private func forgetAbandonedLibraries(except current: Data) async {
         for id in libraryKeys.libraries() ?? [] where id != current {
-            if (try? libraryStatus(folder: location.folder(for: id).path, oldPackage: nil)) == .absent {
+            let folder = location.folder(for: id).path
+            switch try? libraryStatus(folder: folder, oldPackage: nil) {
+            case .absent?:
                 libraryKeys.delete(id)
+            case .leftoversOnly?:
+                if (try? await BregaWorkspace.eraseLibrary(folder: folder)) != nil {
+                    libraryKeys.delete(id)
+                }
+            default:
+                break
             }
+        }
+    }
+
+    // MARK: - Erase (spec 003, FR-007)
+
+    /// Whether the current screen offers to erase: a library waiting for its
+    /// key or refused, or an earlier build's vault; never one that is only
+    /// busy.
+    var canErase: Bool {
+        switch phase {
+        case .waitingForKey: libraryId != nil
+        case .refused(let reason): reason != .busy
+        default: false
+        }
+    }
+
+    /// Erase this device's library, or an earlier build's vault, after the
+    /// owner confirmed: its files first, then the pointer, then this device's
+    /// keys for it. Never iCloud, other devices, backups, or the synced vault
+    /// key. Then the welcome screen, to open the vault from iCloud or restore
+    /// a backup.
+    func eraseLibrary() async {
+        guard canErase, !isBusy else { return }
+        isBusy = true
+        errorMessage = nil
+        defer { isBusy = false }
+        do {
+            if phase == .refused(.earlierBuild) {
+                try await BregaWorkspace.eraseEarlierBuild(path: location.earlierBuildPackage.path)
+                keyStore.deleteEarlierBuildDeviceCopies()
+            } else if let id = libraryId {
+                try await BregaWorkspace.eraseLibrary(folder: location.folder(for: id).path)
+                location.clearCurrentLibrary()
+                libraryKeys.delete(id)
+                for other in libraryKeys.libraries() ?? [] where
+                    (try? libraryStatus(folder: location.folder(for: other).path, oldPackage: nil)) == .absent
+                {
+                    libraryKeys.delete(other)
+                }
+            }
+            libraryId = nil
+            vaultId = nil
+            didAttemptAutoUnlock = false
+            decideLaunch()
+        } catch {
+            errorMessage = Self.describe(error)
         }
     }
 

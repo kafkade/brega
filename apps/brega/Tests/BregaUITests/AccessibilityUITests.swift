@@ -117,6 +117,12 @@ final class AccessibilityUITests: XCTestCase {
             app.launch()
             XCTAssertTrue(app.buttons["tryAgain"].waitForExistence(timeout: 10))
             audit(app, screen)
+            if argument == "waiting" {
+                app.buttons["eraseLibrary"].tap()
+                XCTAssertTrue(app.alerts.firstMatch.waitForExistence(timeout: 5))
+                audit(app, "Erase confirmation")
+                app.alerts.firstMatch.buttons["Cancel"].firstMatch.tap()
+            }
             app.terminate()
         }
     }
@@ -183,6 +189,14 @@ final class AccessibilityUITests: XCTestCase {
                 // (Large Content Viewer).
                 if issue.auditType == .dynamicType, let element = issue.element,
                    app.navigationBars.allElementsBoundByIndex.contains(where: { $0.frame.contains(element.frame) }) {
+                    return true
+                }
+                // A confirmation is the system's alert: iOS lays out and sizes
+                // its text, not the app. Some of its parts come with no element.
+                if issue.auditType == .dynamicType, app.alerts.firstMatch.exists,
+                   issue.element.map({ element in
+                       app.alerts.allElementsBoundByIndex.contains { $0.frame.contains(element.frame) }
+                   }) ?? true {
                     return true
                 }
                 if issue.auditType == .textClipped, let element = issue.element,

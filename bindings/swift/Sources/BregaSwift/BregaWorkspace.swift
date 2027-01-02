@@ -209,6 +209,20 @@ public final class BregaWorkspace: @unchecked Sendable {
         return BregaWorkspace(handle: handle, path: folder)
     }
 
+    /// Erase the library in `folder`, after the owner confirmed: its files,
+    /// then the folder. Close it first. Returns whether one was there.
+    @discardableResult
+    public static func eraseLibrary(folder: String) async throws -> Bool {
+        try await performStatic { try BregaFFI.eraseLibrary(folder: folder) }
+    }
+
+    /// Erase the vault package an earlier build left at `path`, after the
+    /// owner confirmed. Returns whether one was there.
+    @discardableResult
+    public static func eraseEarlierBuild(path: String) async throws -> Bool {
+        try await performStatic { try BregaFFI.eraseEarlierBuild(path: path) }
+    }
+
     // MARK: - iCloud vault (ADR-024)
 
     /// The id of the vault whose sealed `header-k` this Vault Key opens.

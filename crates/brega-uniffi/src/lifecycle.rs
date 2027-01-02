@@ -292,6 +292,29 @@ pub fn join_library_with_code(
     })
 }
 
+/// Erase the library in `folder`, after the owner confirmed: its files,
+/// then the folder. The library must be closed. Returns whether one was
+/// there.
+///
+/// # Errors
+/// [`BregaError::Refused`] with `Busy` if it is open, or `CantWrite`.
+#[allow(clippy::needless_pass_by_value)]
+#[uniffi::export]
+pub fn erase_library(folder: String) -> Result<bool, BregaError> {
+    Ok(library::erase(&PathBuf::from(folder))?)
+}
+
+/// Erase the vault package an earlier build left at `path`, after the owner
+/// confirmed. Returns whether one was there.
+///
+/// # Errors
+/// [`BregaError::Refused`] with `CantWrite` if it can't be removed.
+#[allow(clippy::needless_pass_by_value)]
+#[uniffi::export]
+pub fn erase_earlier_build(path: String) -> Result<bool, BregaError> {
+    Ok(library::erase_earlier_build(&PathBuf::from(path))?)
+}
+
 #[allow(clippy::needless_pass_by_value)]
 #[uniffi::export]
 impl Workspace {

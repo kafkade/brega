@@ -17,8 +17,8 @@
 //! v3 header live inside the library ([`interim`]), so an open library is an
 //! [`OpenVault`] and everything built on one works unchanged.
 //!
-//! Removing a library's folder waits for kafkade-core's shared removal
-//! (spec 003, plan Revision 2), so nothing here deletes anything.
+//! Nothing here deletes anything but [`erase`] and [`erase_earlier_build`],
+//! which the app calls only after the owner confirms (FR-007).
 
 pub(crate) mod interim;
 pub mod migrations;
@@ -31,8 +31,8 @@ use brega_core::vault::{RecoveryCode, VaultHeader, VaultKey, generate_vault_key}
 use brega_crypto::signature::SigningKey;
 use kafkade_crypt::{AppId, DatabaseKey, LibraryId};
 use kafkade_store::{
-    CreateError, ErrorCategory, KeyCheckState, Lease, LeaseError, OpenError, Provider, Repair,
-    SqliteFailure, Standing, StoreError,
+    CreateError, ErrorCategory, FolderChoice, KeyCheckState, Lease, LeaseError, OpenError,
+    Provider, RemoveError, Repair, SqliteFailure, Standing, StoreError,
 };
 use rusqlite::Connection;
 use uuid::Uuid;
@@ -330,6 +330,53 @@ pub fn open(folder: &Path, key: &DatabaseKey) -> Result<OpenVault, Error> {
         tracing::warn!(error = %e, "replaying retained events failed");
     }
     Ok(vault)
+}
+
+/// Erase the library in `folder`, after the owner confirmed (FR-007).
+///
+/// Its files go under its lease through kafkade-core's shared removal, the
+/// database first and the lease's file last, then the folder if nothing
+/// else is in it. A stop part way leaves nothing that opens, and erasing
+/// again finishes. The library must be closed. Returns whether a library
+/// was there.
+///
+/// # Errors
+/// [`Error::Refused`] with [`Refusal::Busy`] if another process holds the
+/// library, or [`Refusal::CantWrite`] if a file can't be removed.
+pub fn erase(folder: &Path) -> Result<bool, Error> {
+    let lease = match take_lease(&database_path(folder)) {
+        Ok(lease) => lease,
+        Err(Error::NotFound) => return Ok(false),
+        Err(e) => return Err(e),
+    };
+    let removed =
+        kafkade_store::remove(lease, FolderChoice::RemoveIfEmpty).map_err(|e| match e {
+            RemoveError::Stopped {
+                cause: std::io::ErrorKind::ResourceBusy,
+                ..
+            } => Error::Refused(Refusal::Busy),
+            _ => Error::Refused(Refusal::CantWrite),
+        })?;
+    tracing::info!("library erased");
+    Ok(removed.library)
+}
+
+/// Erase a vault package an earlier build left at `package` (D1), after the
+/// owner confirmed. Only a folder is removed, never through a link. Returns
+/// whether one was there.
+///
+/// # Errors
+/// [`Error::Refused`] with [`Refusal::CantWrite`] if it can't be removed.
+pub fn erase_earlier_build(package: &Path) -> Result<bool, Error> {
+    match std::fs::symlink_metadata(package) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Ok(found) if found.is_dir() => {
+            std::fs::remove_dir_all(package).map_err(|_| Error::Refused(Refusal::CantWrite))?;
+            tracing::info!("earlier build's vault erased");
+            Ok(true)
+        }
+        _ => Err(Error::Refused(Refusal::CantWrite)),
+    }
 }
 
 fn create_with(

@@ -17,12 +17,12 @@
 >
 > **2027-01-01, Phase 1 done for the app**
 > ([spec 003](../../specs/003-shared-store-keys/spec.md), kafkade-core
-> `v0.4.0`): storage and keys are the shared store's, with the Standard key
+> `v0.4.1`): storage and keys are the shared store's, with the Standard key
 > policy. Until Phases 2 and 3, the vault key and the v3 header stay as two
 > rows inside the encrypted library (the interim adapter), so today's backups,
 > sync and iCloud joining keep working; they go with the formats they serve.
-> Erasing this device's library waits for kafkade-core's shared removal of a
-> library folder.
+> Erasing this device's library, after the owner confirms, uses kafkade-core
+> `v0.4.1`'s shared removal of a library.
 
 ## Context
 

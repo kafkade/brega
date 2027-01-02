@@ -103,6 +103,15 @@ Phase 1 (after the pilots kora, rook and ldgr), backups in Phase 2, sync in
 Phase 3. Nothing waits for Phase 4. Until then, use only data you can afford to
 lose.
 
+2027-01-01: Phase 1 is in for the app
+([spec 003](../specs/003-shared-store-keys/spec.md), #324, #325): the vault is a
+library in kafkade-core's shared store, always encrypted, keyed by a random key
+made on the device and kept only in its Keychain, and opened by the shared
+safe-opening rules (R-01's storage and keys, N-02). kafkade-core's shared checks
+pass in CI. Still open for them: the device checks on a signed build, the
+shared recovery code and iCloud records (Phase 3), the shared backup file
+(Phase 2), and the format's version 1 (Phase 4, N-03).
+
 ## Existing out-of-scope code (containment)
 
 Out-of-scope code stays in the repository **dormant**: excluded from default
