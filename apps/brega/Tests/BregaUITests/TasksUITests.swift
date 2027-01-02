@@ -14,7 +14,10 @@ final class TasksUITests: XCTestCase {
         app.buttons["newTask"].tap()
         let title = app.textFields["taskTitle"]
         XCTAssertTrue(title.waitForExistence(timeout: 5))
-        title.typeText("Water plants")
+        // Return hides the keyboard. On the iPhone 17 Pro Max its suggestion
+        // bar would cover the Estimate field, and a tap there hits the
+        // keyboard (#286).
+        title.typeText("Water plants\n")
 
         // Opened from Today, so it's already planned for today.
         let planned = app.switches["plannedDay"]
@@ -22,8 +25,7 @@ final class TasksUITests: XCTestCase {
         XCTAssertEqual(planned.value as? String, "1")
 
         let estimate = app.textFields["taskEstimate"]
-        estimate.tap()
-        estimate.typeText("soon")
+        type("soon", into: estimate)
         XCTAssertTrue(app.staticTexts["estimateError"].waitForExistence(timeout: 2))
         XCTAssertFalse(app.buttons["saveTask"].isEnabled)
 
@@ -52,6 +54,19 @@ final class TasksUITests: XCTestCase {
         field.typeText(lastGroup)
         app.buttons["confirmRecoveryCode"].tap()
         XCTAssertTrue(app.descendants(matching: .any)["mainContent"].waitForExistence(timeout: 10))
+    }
+
+    /// Type into a field once it has keyboard focus: a tap can land before
+    /// the field accepts focus.
+    @MainActor
+    private func type(_ text: String, into field: XCUIElement) {
+        func hasFocus() -> Bool { (field.value(forKey: "hasKeyboardFocus") as? Bool) ?? false }
+        for _ in 0..<3 where !hasFocus() {
+            field.tap()
+            let focused = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hasKeyboardFocus == true"), object: field)
+            _ = XCTWaiter.wait(for: [focused], timeout: 2)
+        }
+        field.typeText(text)
     }
 
     private func waitForDisappearance(of element: XCUIElement) -> Bool {

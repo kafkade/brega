@@ -16,7 +16,9 @@ struct TaskRow: View {
                     .foregroundStyle(task.status.isClosed ? BregaTheme.Colors.success : .secondary)
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(task.status.isClosed ? "Reopen" : "Complete")
+            // Named after its task, so it reads on its own in the VoiceOver
+            // rotor's list of buttons.
+            .accessibilityLabel(task.status.isClosed ? "Reopen \(task.title)" : "Complete \(task.title)")
             .accessibilityIdentifier("complete-\(task.title)")
 
             VStack(alignment: .leading, spacing: BregaTheme.Spacing.xxs) {

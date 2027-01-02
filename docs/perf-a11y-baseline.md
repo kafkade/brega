@@ -4,6 +4,10 @@ Evidence for N-07 (responsiveness) and N-08 (accessibility), issue #244.
 Rerun both after changes that touch lists, the core's list queries, or UI
 layout.
 
+Runs on the owner's iPhone, and the manual walkthrough on the iPhone and the
+Mac, wait for the Apple Developer Program enrollment (#249). They're tracked
+in #274.
+
 ## N-07: responsiveness
 
 Requirement: lists render and actions complete in under 100 ms on a vault
@@ -129,8 +133,8 @@ A valid run says `Executed 1 test, with 0 failures` (not "skipped") and
 prints the table; it's also attached to the test result as "Device
 timings".
 
-Measured in Release with 52,031 events. Fill in the iPhone column from your
-run:
+Measured in Release with 52,031 events. The iPhone column waits for the
+Apple Developer Program enrollment (#274); fill it in from that run:
 
 | Screen or action | Mac16,7 (M4 Pro), macOS 27.2.1, 2026-12-03 | Mac16,7, macOS 27.3.1, 2026-12-31 | Mac16,7, 2027-01-01, library (spec 003) | iPhone |
 | --- | ---: | ---: | ---: | ---: |
@@ -205,11 +209,29 @@ Both pass. Not counted as failures, with reasons recorded in the test:
 | Recovery code placeholder (30 characters) didn't fit its field at large sizes | "Recovery code" at accessibility sizes |
 | Sync status squeezed beside its icon at large sizes | Stacked at accessibility sizes |
 | Error messages (vault, recovery code, conflict, Settings) in system red, below 4.5:1 | Accessible red, as elsewhere |
+| Every task's complete button read only "Complete" (or "Reopen"), so the rotor's list of buttons couldn't tell them apart | Named after its task: "Complete Write report" |
+
+### What VoiceOver reads
+
+`VoiceOverUITests` (UI tests, on every pull request) checks the parts of the
+walkthrough below that the element tree shows, on iPhone: each task row is
+one element reading "High priority, Write report, Today, Due Today, 1h30m,
+Work" (Low priority has no badge); each complete button names its task, and
+reads "Reopen …" in the Logbook; task details read each field with its value;
+the timer button says what it will do, and the running timer reads its title
+and elapsed time; the focus countdown reads its phase, with the time left as
+its value, and follows Pause and Resume. `HabitsUITests` checks that each
+habit's check-off button reads its habit's name, with "Done today" or "Not
+done today" as its value.
+
+What stays manual: reading order, whether changes are announced, and
+whether it all makes sense when heard.
 
 ### VoiceOver walkthrough (manual)
 
 The audit checks that every element has a label, not that the labels read
-well, in order, and announce changes. On the iPhone, with VoiceOver on
+well, in order, and announce changes. After the Apple Developer Program
+enrollment (#274), on the iPhone, with VoiceOver on
 (Settings › Accessibility › VoiceOver) and a few tasks, an area, and two
 habits:
 

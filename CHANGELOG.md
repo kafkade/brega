@@ -134,7 +134,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   exclamation marks, not color alone; error, warning, and button text meet
   WCAG AA contrast; habits, the Weekly Review, focus, and the timer lay
   out without cutting off text at the largest text sizes; and VoiceOver reads
-  each habit's check-off button with the habit's name.
+  each habit's check-off button with the habit's name, and each task's
+  complete button with the task's title.
 - **Concurrent edits merge automatically** (#241, R-07): when two devices
   change the same field while apart, both end up with the latest edit and the
   other value is kept in history, instead of the edit being flagged for
