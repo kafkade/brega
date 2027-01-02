@@ -85,9 +85,9 @@ serde_json = "1"
 rusqlite = { version = "0.44", default-features = false, features = ["bundled-sqlcipher", "blob", "uuid", "time"] }
 # kafkade's shared store and keys (ADR-025, spec 003), all from one release tag.
 # Keep the tag equal to KafkadeKit's `exact:` version in apps/brega/project.yml.
-kafkade-crypt = { git = "https://github.com/kafkade/kafkade-core", tag = "v0.4.0", version = "0.4.0" }
-kafkade-store = { git = "https://github.com/kafkade/kafkade-core", tag = "v0.4.0", version = "0.4.0", features = ["sqlcipher"] }
-kafkade-testkit = { git = "https://github.com/kafkade/kafkade-core", tag = "v0.4.0", version = "0.4.0" }
+kafkade-crypt = { git = "https://github.com/kafkade/kafkade-core", tag = "v0.4.1", version = "0.4.1" }
+kafkade-store = { git = "https://github.com/kafkade/kafkade-core", tag = "v0.4.1", version = "0.4.1", features = ["sqlcipher"] }
+kafkade-testkit = { git = "https://github.com/kafkade/kafkade-core", tag = "v0.4.1", version = "0.4.1" }
 # Unicode NFKC normalization for server-side identifier canonicalization
 # (issue #199). Already in the tree transitively; MIT/Apache-2.0.
 unicode-normalization = "0.1"

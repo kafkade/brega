@@ -38,13 +38,12 @@ enum LibraryRefusal: String, Equatable, Sendable, CaseIterable {
         }
     }
 
-    /// Said after every refusal but `busy`, which passes on its own. Until
-    /// the erase arrives (spec 003, Phase 10), nothing offers to remove it.
+    /// Said after every refusal but `busy`, which passes on its own.
     var keptNote: String? {
         switch self {
         case .busy: nil
-        case .earlierBuild: "It's left as it is."
-        default: "Your library and its key are kept."
+        case .earlierBuild: "Erase it to start over; you can bring your data back from iCloud or a backup."
+        default: "Your library and its key are kept. You can try again, or erase this device's library and bring your data back from iCloud or a backup."
         }
     }
 }

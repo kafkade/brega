@@ -54,8 +54,10 @@ Code prefix and `tock-server.db` filenames keep the old name.
    the device and kept only in its Keychain (spec 003,
    [ADR-025](docs/adr/ADR-025-shared-kafkade-vault-format.md)); open it only
    through `brega_storage::library::{create, open, join}` and
-   `backup::restore_into_library`. Never open or create a library in another
-   way, and never create, reset or replace one that can't be opened. The
+   `backup::restore_into_library`, and remove one only through
+   `library::erase` after the owner confirms. Never open, create or remove a
+   library in another way, and never create, reset or replace one that can't
+   be opened. The
    dormant crates keep the v3 package (`header` + SQLCipher `vault.db`,
    ADR-022) through `vault::open_with`/`create`. Never write a library key,
    the Vault Key, recovery code, or Secret Key to disk or logs. Until backups

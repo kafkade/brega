@@ -46,8 +46,9 @@ pub use backup::{
 pub use error::{BregaError, BregaRefusal};
 pub use lifecycle::{
     BregaLibraryCreated, BregaLibraryStatus, BregaSealedHeaders, BregaVaultRecovered,
-    create_library, join_library_with_code, join_library_with_key, library_status, new_library_id,
-    new_library_key, open_library, sealed_header_vault_id,
+    create_library, erase_earlier_build, erase_library, join_library_with_code,
+    join_library_with_key, library_status, new_library_id, new_library_key, open_library,
+    sealed_header_vault_id,
 };
 pub use planning::{
     BregaAreaReview, BregaReviewWeek, BregaWeeklyReview, format_duration_minutes,
@@ -1048,5 +1049,40 @@ mod tests {
             None,
         )
         .expect("the new code joins");
+    }
+
+    #[test]
+    fn a_closed_library_and_an_earlier_builds_vault_can_be_erased() {
+        let dir = tempdir().expect("tempdir");
+        let folder = library_folder(&dir, "a");
+        let key = new_library_key().expect("key");
+        let created = create_library(folder.clone(), key.clone(), None).expect("create");
+        assert!(matches!(
+            erase_library(folder.clone()),
+            Err(BregaError::Refused {
+                reason: BregaRefusal::Busy
+            })
+        ));
+        created.workspace.lock().expect("lock");
+        assert!(erase_library(folder.clone()).expect("erase"));
+        assert_eq!(
+            library_status(folder.clone(), None).expect("status"),
+            BregaLibraryStatus::Absent
+        );
+        assert!(matches!(
+            open_library(folder, key),
+            Err(BregaError::VaultNotFound)
+        ));
+
+        let old = dir
+            .path()
+            .join("brega.bregavault")
+            .to_string_lossy()
+            .to_string();
+        let (v3, _code) =
+            brega_storage::vault::create(std::path::Path::new(&old), None).expect("v3");
+        v3.lock();
+        assert!(erase_earlier_build(old.clone()).expect("erase"));
+        assert!(!erase_earlier_build(old).expect("again"));
     }
 }

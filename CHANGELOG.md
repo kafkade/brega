@@ -106,12 +106,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   or a device backup, and the library itself is left out of device backups. A
   library that can't be opened (a missing key, another key, damage, a newer
   version) is explained and kept, never replaced with an empty one, and brega
-  waits when the key isn't on this device yet. Your recovery code now opens
+  waits when the key isn't on this device yet; you can erase this device's
+  copy after confirming, which leaves iCloud, your other devices and your
+  backups alone. Your recovery code now opens
   your vault from iCloud or a backup, not this device's copy; joining from
   iCloud or restoring a backup makes a new library with its own key.
   Building the app yourself now needs a signing team (a free Personal Team
   works). **Breaking:** vaults from earlier test builds aren't opened or
-  carried over; bring their data back from iCloud or a backup.
+  carried over: erase them, then bring their data back from iCloud or a
+  backup.
 - **Planned encryption design (partly built)**: brega will use the shared
   kafkade vault format (ADR-025). The database key stays on the device and
   encryption can't be turned off. The sync key stays out of iCloud Keychain

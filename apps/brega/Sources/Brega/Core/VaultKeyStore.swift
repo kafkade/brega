@@ -24,6 +24,9 @@ protocol VaultKeyStore: Sendable {
     func delete(vaultId: String)
     /// Vault ids with a synced copy (from iCloud Keychain). Never prompts.
     func listSyncedVaultIds() -> [String]
+    /// Delete every device-only copy (`device:*`) an earlier build kept,
+    /// found by listing them; never a synced copy (spec 003, D1).
+    func deleteEarlierBuildDeviceCopies()
 }
 
 /// Why reading or writing the vault key failed.
@@ -99,6 +102,27 @@ struct KeychainVaultKeyStore: VaultKeyStore {
         remove(account: syncedAccount(vaultId), synchronizable: true)
     }
 
+    func deleteEarlierBuildDeviceCopies() {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecUseDataProtectionKeychain as String: true,
+            kSecAttrSynchronizable as String: false,
+            kSecReturnAttributes as String: true,
+            kSecMatchLimit as String: kSecMatchLimitAll,
+        ]
+        var result: AnyObject?
+        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
+              let items = result as? [[String: Any]]
+        else { return }
+        for item in items {
+            guard let account = item[kSecAttrAccount as String] as? String,
+                  account.hasPrefix("device:")
+            else { continue }
+            remove(account: account, synchronizable: false)
+        }
+    }
+
     func listSyncedVaultIds() -> [String] {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
@@ -165,6 +189,7 @@ struct KeychainVaultKeyStore: VaultKeyStore {
 final class InMemoryVaultKeyStore: VaultKeyStore, @unchecked Sendable {
     private let lock = NSLock()
     private var synced: [String: Data] = [:]
+    private var earlierBuildDeviceCopies: Set<String> = []
     /// Whether `save` stores the synced copy.
     var syncAvailable = true
 
@@ -197,6 +222,17 @@ final class InMemoryVaultKeyStore: VaultKeyStore, @unchecked Sendable {
 
     /// Put a synced copy here, as iCloud Keychain would from another device.
     func setSyncedKey(_ key: Data, vaultId: String) { lock.withLock { synced[vaultId] = key } }
+
+    /// A device-only copy an earlier build kept (tests).
+    func setEarlierBuildDeviceCopy(vaultId: String) {
+        lock.withLock { _ = earlierBuildDeviceCopies.insert(vaultId) }
+    }
+
+    var hasEarlierBuildDeviceCopies: Bool { lock.withLock { !earlierBuildDeviceCopies.isEmpty } }
+
+    func deleteEarlierBuildDeviceCopies() {
+        lock.withLock { earlierBuildDeviceCopies.removeAll() }
+    }
 }
 
 /// Asks the user to prove presence (biometrics or device password).

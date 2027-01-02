@@ -2,9 +2,8 @@ import SwiftUI
 
 /// A library, or an earlier build's vault, that can't be opened: what's
 /// wrong, in plain words, and that nothing was changed (spec 003, User
-/// Stories 2 and 3). Erasing this device's library comes with kafkade-core's
-/// shared folder removal (spec 003, Phase 10); until then the owner can only
-/// try again.
+/// Stories 2 and 3). The owner can try again, or erase this device's copy
+/// after confirming.
 struct LibraryRefusalView: View {
     @Environment(AppState.self) private var appState
     let reason: LibraryRefusal
@@ -23,6 +22,9 @@ struct LibraryRefusalView: View {
                     .multilineTextAlignment(.center)
             }
             TryAgainButton()
+            if reason != .busy {
+                EraseButton(title: reason == .earlierBuild ? "Erase This Vault…" : "Erase This Device's Library…")
+            }
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("libraryRefused")
@@ -35,14 +37,15 @@ struct WaitingForKeyView: View {
     var body: some View {
         VStack(spacing: BregaTheme.Spacing.md) {
             ScreenHeadline("Waiting for this device's key", systemImage: "key")
-            Text("Your vault is on this device, but the key that opens it isn't. Your library and its key are kept.")
+            Text("Your vault is on this device, but the key that opens it isn't. Your library is kept.")
                 .font(.callout)
                 .multilineTextAlignment(.center)
-            Text("Your recovery code doesn't open this device's copy. It opens your vault from iCloud or from a backup.")
+            Text("Your recovery code doesn't open this device's copy. It opens your vault from iCloud or from a backup, once you erase this device's library.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
             TryAgainButton()
+            EraseButton(title: "Erase This Device's Library…")
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("waitingForKey")
@@ -61,6 +64,30 @@ struct KeysUnavailableView: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("keysUnavailable")
+    }
+}
+
+/// Erase this device's copy, after a confirmation that says what goes and
+/// what stays (FR-007).
+private struct EraseButton: View {
+    @Environment(AppState.self) private var appState
+    let title: LocalizedStringKey
+    @State private var confirming = false
+
+    var body: some View {
+        SecondaryAction(title) { confirming = true }
+            .foregroundStyle(BregaTheme.Colors.destructive)
+            .disabled(appState.isBusy)
+            .accessibilityIdentifier("eraseLibrary")
+            .alert("Erase this device's copy?", isPresented: $confirming) {
+                Button("Erase", role: .destructive) {
+                    Task { await appState.eraseLibrary() }
+                }
+                .accessibilityIdentifier("confirmErase")
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("This removes your vault and its key from this device only. Your vault in iCloud, on your other devices, and in your backups isn't touched. Then you can open it from iCloud or restore a backup.")
+            }
     }
 }
 

@@ -14,8 +14,8 @@
 | `recover_vault(path, code)` | Opens this device's vault with the code | Removed from the app (kept for the dormant CLI's v3 path) |
 | `join_library_with_key(folder, key, sealed_header_k, vault_key, device_label)`, `join_library_with_code(folder, key, sealed_header_r, recovery_code, device_label)` | `join_vault_with_key`, `join_vault_with_code` | New library, then VK and the header from iCloud into it |
 | `restore_library_backup(backup, folder, key, recovery_code)`, `restore_library_backup_with_key(…, vault_key)` | `restore_backup`, `restore_backup_with_key` into a v3 package | Restore into a new library (re-keyed snapshot, R10; plan Revision 3) |
-| `erase_library(folder)` | — | New, after kafkade-core's shared removal of a library folder (kafkade/kafkade-core#25, item 1): removes the library's files, leftovers and app files, then the folder, through the shared removal |
-| `erase_earlier_build(path)` | — | New, with `erase_library`. Removes the old package (D1) |
+| `erase_library(folder) -> bool` | — | New (plan Revision 5): removes the library's files under its lease with kafkade-core `v0.4.1`'s `remove`, then the folder if empty. The library must be closed (`Busy` otherwise) |
+| `erase_earlier_build(path) -> bool` | — | New. Removes the old package folder, never through a link (D1) |
 | `Workspace::create_backup`, `seal_icloud_headers`, `seal_icloud_header_key`, `adopt_header`, `vault_tag`, `reset_recovery_code`, `take_new_recovery_code` | Read VK and the header from the open v3 vault | Same signatures; read them from `vault_meta` |
 
 Keys cross as `Vec<u8>` and are wrapped in a zeroizing owner on arrival;
@@ -42,8 +42,8 @@ library's files means no library (the stale pointer is removed, then welcome).
 happens, it's `CantWrite`. Every refusal screen except `Busy` adds: "Your
 library and its key are kept. You can try again, or erase this device's
 library and bring your data back from iCloud or a backup." `Busy` offers only
-Try Again. Until `erase_library` lands (plan Revision 2), every screen offers
-only Try Again and closes with: "Your library and its key are kept."
+Try Again. The earlier-build screen closes with: "Erase it to start over; you
+can bring your data back from iCloud or a backup."
 
 ## App (`BregaSwift` and `apps/brega`)
 
@@ -54,8 +54,10 @@ only Try Again and closes with: "Your library and its key are kept."
 - `AppState.Phase`: `welcome`, `locked`, `waitingForKey`, `refused(reason)`,
   `unlocked` ([data-model.md](data-model.md)).
 - Waiting and refusal screens: Try Again; Erase This Device's Library…, with a
-  confirmation that says what's removed and what isn't (iCloud, other devices),
-  added in tasks Phase 10 (plan Revision 2).
+  confirmation that says what's removed and what isn't (iCloud, other devices,
+  backups); not on the `Busy` screen. Erasing removes the library, then the
+  pointer, then this device's `database.*` items, never the synced vault key;
+  for an earlier build, the old package and its `device:*` items.
 - Welcome keeps Create, "Open your iCloud vault" and "Restore from a backup";
   the recovery code is asked for only to join from iCloud or restore a backup.
 - The synced VK item (`synced:<vault_id>`) stays for joining until Phase 3; the

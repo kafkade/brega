@@ -432,3 +432,110 @@ fn restoring_refuses_a_folder_that_already_holds_a_library() {
     }
     assert_eq!(snapshot(&folder), before);
 }
+
+#[test]
+fn a_backup_with_related_rows_restores_into_a_library() {
+    use brega_storage::backup;
+    use brega_storage::vault::Unlock;
+
+    let dir = tempfile::tempdir().expect("tmp");
+    let folder = dir
+        .path()
+        .join("libraries")
+        .join("44444444444444444444444444444444");
+    let (v, code) = library::create(&folder, &key(), None).expect("create");
+    // Rows that reference others: a tagged task (entity_tags sorts before tags and tasks).
+    task_repo::insert(
+        v.connection(),
+        &NewTask {
+            title: "tagged".to_owned(),
+            tags: vec!["errands".to_owned()],
+            ..NewTask::default()
+        },
+        &UrgencyConfig::default(),
+    )
+    .expect("insert");
+    let out = dir.path().join("related.bregabak");
+    backup::create(&v, &out).expect("backup");
+    v.lock();
+
+    let other = dir
+        .path()
+        .join("libraries")
+        .join("55555555555555555555555555555555");
+    let restored = backup::restore_into_library(&out, &other, &key(), Unlock::Recovery(&code))
+        .expect("restore");
+    assert_eq!(titles(&restored), ["tagged"]);
+    let tags: i64 = restored
+        .connection()
+        .query_row("SELECT count(*) FROM entity_tags", [], |r| r.get(0))
+        .expect("tags");
+    assert_eq!(tags, 1);
+}
+
+#[test]
+fn erasing_removes_the_library_and_its_folder_and_creating_again_works() {
+    let (_dir, folder) = folder();
+    let key = key();
+    created(&folder, &key);
+    assert!(
+        library::erase(&folder).expect("erase"),
+        "a library was there"
+    );
+    assert!(!folder.exists(), "the folder, lease file included, is gone");
+    assert_eq!(
+        library::status(&folder, None).expect("status"),
+        Status::None
+    );
+    assert!(
+        !library::erase(&folder).expect("again"),
+        "nothing left to erase"
+    );
+
+    let (v, _code) = library::create(&folder, &self::key(), None).expect("create again");
+    assert!(titles(&v).is_empty(), "a new, empty library");
+}
+
+#[test]
+fn an_open_library_is_busy_and_not_erased() {
+    let (_dir, folder) = folder();
+    let key = key();
+    created(&folder, &key);
+    let held = library::open(&folder, &key).expect("open");
+    let before = snapshot(&folder);
+    assert!(matches!(
+        library::erase(&folder),
+        Err(Error::Refused(Refusal::Busy))
+    ));
+    assert_eq!(snapshot(&folder), before);
+    drop(held);
+    assert!(library::erase(&folder).expect("erase once closed"));
+}
+
+#[test]
+fn erasing_an_earlier_builds_vault_removes_only_it() {
+    let dir = tempfile::tempdir().expect("tmp");
+    let old = dir.path().join("brega.bregavault");
+    let (v, _code) = brega_storage::vault::create(&old, None).expect("v3");
+    v.lock();
+    let (_keep, folder) = folder();
+    created(&folder, &key());
+    let kept = snapshot(&folder);
+
+    assert!(library::erase_earlier_build(&old).expect("erase"));
+    assert!(!old.exists());
+    assert!(!library::erase_earlier_build(&old).expect("again"));
+    assert_eq!(snapshot(&folder), kept, "nothing else touched");
+
+    #[cfg(unix)]
+    {
+        let target = dir.path().join("elsewhere");
+        std::fs::create_dir(&target).expect("dir");
+        std::os::unix::fs::symlink(&target, &old).expect("link");
+        assert!(
+            library::erase_earlier_build(&old).is_err(),
+            "never through a link"
+        );
+        assert!(target.exists());
+    }
+}

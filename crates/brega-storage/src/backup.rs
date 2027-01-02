@@ -612,6 +612,11 @@ fn copy_snapshot(
     header: &VaultHeader,
 ) -> Result<(), Error> {
     attach_v3_keyed(conn, path, vk, &header.vault_id)?;
+    // Tables go in name order, not reference order, and a parent is deleted
+    // and put back: foreign keys are off during the copy (the pragma can't
+    // change inside a transaction) and the finished copy is checked before
+    // it commits.
+    conn.execute_batch("PRAGMA foreign_keys = OFF;")?;
     let result = (|| {
         let tables: Vec<String> = conn
             .prepare(
@@ -632,9 +637,17 @@ fn copy_snapshot(
             )?;
         }
         crate::library::interim::write(&tx, vk, header)?;
+        let dangling: i64 =
+            tx.query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |r| {
+                r.get(0)
+            })?;
+        if dangling > 0 {
+            return Err(Error::EventLogIntegrity);
+        }
         tx.commit()?;
         Ok(())
     })();
+    conn.execute_batch("PRAGMA foreign_keys = ON;")?;
     conn.execute("DETACH DATABASE snapshot", [])?;
     result
 }
