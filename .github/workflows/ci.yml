@@ -583,7 +583,7 @@ jobs:
           fi
           body="The full run failed on \`${GITHUB_SHA:0:7}\` ($JOBS): $RUN
 
-          Pull requests run only the jobs their changes can affect, so the cause can be any change merged since the last nightly run that passed, or a new Xcode version. \"cancelled\" usually means that no Mac was free; those jobs are retried up to twice, and this issue closes by itself when a run passes. See docs/ci-jobs.md."
+          Pull requests run only the jobs their changes can affect, so the cause can be any change merged since the last nightly run that passed, a new Xcode version, or a new advisory that cargo-deny found in Cargo.lock. \"cancelled\" usually means that no Mac was free; those jobs are retried up to twice, and this issue closes by itself when a run passes. See docs/ci-jobs.md."
           if [ -n "$issue" ]; then
             gh issue comment "$issue" --body "$body"
           else

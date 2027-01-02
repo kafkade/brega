@@ -39,6 +39,12 @@ It has to be a `schedule` or `workflow_dispatch` run. A `push` run leaves out th
 It opens an issue named *Nightly CI failed on main*, adds a comment for each night that still
 fails, and closes the issue when a run passes. The nightly run always uses GitHub's runners.
 
+A nightly run can fail on a commit that passed before. *cargo-deny* checks `Cargo.lock` against
+the advisory database as it is that night, so a new advisory fails an old commit. Look for
+`error[vulnerability]` and the `advisories FAILED` line in its log, then update the crate
+(`cargo update -p <crate>`). Ignore the `override toolchain … is not installed` error at the top
+of that log: every run prints it, and the action then installs the toolchain.
+
 When GitHub has no Mac free, a job is cancelled after about 15 minutes. `ci-retry.yml` reruns such
 jobs, up to twice, on pull requests as well; it never reruns a real failure.
 
